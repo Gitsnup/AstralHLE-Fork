@@ -1,6 +1,6 @@
-# AstralHLE
+# AstralHLE-Fork
 
-An Android app that is being built to run old iPhone OS games (iPhone OS 1 to iOS 4) on Android 7.0 and newer.
+Fork of an Android app that is being built to run old iPhone OS games (iPhone OS 1 to iOS 5) on Android 7.0+.
 
 ## Status
 Early development (v0.2.1). The launcher, the settings and the first part of the emulation core work.
