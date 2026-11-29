@@ -1,0 +1,62 @@
+name: Android Release
+
+on:
+  push:
+    tags: ['v*']
+  workflow_dispatch:
+
+jobs:
+  release:
+    name: Build release APK and attach to GitHub Release
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Extract app module from app.zip (if not already committed)
+        run: |
+          if [ ! -d app ]; then
+            unzip -q app.zip
+            echo "Extracted app/ from app.zip"
+          else
+            echo "Using committed app/ sources"
+          fi
+
+      - name: Set up JDK 17
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+
+      - name: Set up Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Build APKs (debug-signed so it installs without a release keystore)
+        run: |
+          gradle :app:assembleDebug --stacktrace
+          gradle :app:assembleRelease --stacktrace || true
+
+      - name: Prepare APK files
+        run: |
+          mkdir -p apk-out
+          cp app/build/outputs/apk/debug/*.apk apk-out/ 2>/dev/null || true
+          cp app/build/outputs/apk/release/*.apk apk-out/ 2>/dev/null || true
+          cd apk-out
+          for f in *.apk; do mv "$f" "AstralHLE-${GITHUB_REF_NAME:-build}-$f"; done
+          ls -la
+
+      - name: Upload APK artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: AstralHLE-APKs
+          path: apk-out/*.apk
+          if-no-files-found: error
+
+      - name: Attach APKs to GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: apk-out/*.apk
+          generate_release_notes: true
