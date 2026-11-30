@@ -1,0 +1,6 @@
+cmake_minimum_required(VERSION 3.10.2)
+project(astralcore CXX)
+set(CMAKE_CXX_STANDARD 17)
+set(CMAKE_CXX_STANDARD_REQUIRED ON)
+add_library(astralcore SHARED cpu.cpp macho.cpp core.cpp hle.cpp objc.cpp jni_bridge.cpp)
+target_compile_options(astralcore PRIVATE -O3 -Wno-unused-parameter)

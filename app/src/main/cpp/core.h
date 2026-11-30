@@ -1,0 +1,155 @@
+// AstralHLE core: loader, HLE function table and run loop.
+#pragma once
+#include "cpu.h"
+#include "macho.h"
+#include <functional>
+#include <map>
+#include <string>
+#include <unordered_map>
+#include <vector>
+
+namespace astral {
+
+class Core;
+using HleFn = std::function<void(Core&)>;
+struct GlCtx;                                // software GLES 1.1 renderer (gles.cpp)
+
+class Core {
+ public:
+  Core();
+
+  Memory mem;
+  GlCtx* gl_ctx = nullptr;                   // software GLES 1.1 renderer (gles.cpp)
+  Cpu cpu;
+  MachInfo info;
+  std::string log;
+  std::string device_model = "iPhone1,2";   // reported by sysctl hw.machine
+  std::string bundle_dir;                   // host folder with the extracted .app (optional)
+  std::string app_name = "game";
+  std::string game_dir;                      // directory containing the Mach-O (the .app bundle)
+  uint32_t ram_limit_mb = 256;              // cap for the game's heap (malloc returns NULL beyond it)
+  bool ram_limit_hit = false;
+  std::string last_imp;
+  bool assert_nonfatal = false;              // bring-up mode: ___assert_rtn logs and continues
+                       // import currently executing (for fault reports)
+  uint32_t live_bytes_ = 0;
+
+  bool exited = false;
+  int exit_code = 0;
+  std::string stop_reason;
+  bool stop_after_hle = false;               // HLE asked the pump to stop (e.g. event loop reached)
+  uint32_t ui_app = 0, ui_delegate = 0;      // UIApplication / its delegate singletons
+  uint32_t ns_notif_center = 0, ns_bundle_main = 0, ns_file_mgr = 0;
+  uint32_t ns_device = 0, ns_accelerometer = 0;
+  std::vector<uint32_t> ns_timers;           // scheduled NSTimer objects
+  uint32_t runloop_frames = 300;             // how many event-loop frames to simulate
+  uint32_t frames_run = 0;
+  int shot_frame = -1;                       // event-loop frame number to screenshot
+  std::string shot_path;                     // PNG path for that frame
+  uint64_t gl_draws = 0, gl_teximgs = 0;     // renderer diagnostics
+  uint32_t state_watch = 0;                  // guest address logged each 10 frames (game state)
+  std::string watch_drain;                   // state-writes drained from the memory watch
+  uint32_t touch_set_obj = 0, touch_ui_obj = 0;   // synthetic NSSet/UITouch handed to the guest
+  uint32_t state_addr = 0;                   // game state variable (per-game); cleared before the run loop
+  uint32_t sound_flag_addr = 0;              // sound-engine ready flag (per-game); cleared so loading states run
+  bool audio_queue_started = false;          // AudioQueueStart seen; flag written a few frames later
+  uint32_t float_to_bits(float f) const { uint32_t b; memcpy(&b, &f, 4); return b; }   // HLE helpers returning floats
+  int touch_frame = -1;                      // frame at which to inject a synthetic touch
+  float touch_x = 160, touch_y = 240;        // touch location (points)
+  uint32_t audio_flag_delay = 15;             // frames to wait after AudioQueueStart before signaling
+  std::unordered_map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> objc_dicts;  // NSDictionary key/value pairs
+  std::vector<std::string> recent_calls;    // last HLE calls (for the report)
+  uint64_t hle_calls = 0;
+
+  std::unordered_map<std::string, HleFn> fns;
+
+  // ---- Objective-C runtime HLE
+  struct ObjcClass {
+    std::string name;
+    uint32_t addr = 0;        // class struct address in guest memory (0 = HLE-only class)
+    uint32_t metaclass = 0;
+    uint32_t super_addr = 0;  // superclass struct address (0 = none / root)
+    uint32_t instance_size = 16;
+    std::unordered_map<std::string, uint32_t> guest_methods;  // selector -> IMP (instance + class methods)
+  };
+  std::unordered_map<std::string, ObjcClass> objc_classes;       // by class name
+  std::unordered_map<uint32_t, std::string> objc_class_by_addr;  // class or metaclass address -> name
+  std::unordered_map<uint32_t, std::string> objc_obj_class;      // HLE-created object -> class name
+  std::unordered_map<uint32_t, uint32_t> objc_obj_payload;       // HLE-created object -> payload (class-specific)
+  // Loaded audio files (keyed by the guest handle cell AudioFileOpenURL returned)
+  struct AudioFileInfo {
+    std::vector<uint8_t> pcm;      // raw sample data (16-bit little endian)
+    uint32_t sample_rate = 44100;
+    uint32_t channels = 1;
+    uint32_t bytes_per_frame = 2;
+    uint32_t bits_per_channel = 16;
+  };
+  std::unordered_map<uint32_t, AudioFileInfo> audio_files;
+  std::unordered_map<std::string, HleFn> objc_methods;           // "Class|selector" -> HLE implementation
+  std::vector<std::string> objc_missed;                          // messages we could not handle
+  std::vector<std::string> objc_trace;                           // every dispatched message (capped)
+  int objc_arg_base = 2;                                         // first method argument slot (2 msgSend, 3 msgSend_stret)
+  uint32_t objc_stret_dest = 0;                                  // struct-return buffer for msgSend_stret
+  uint32_t oarg(int i) { return arg(objc_arg_base + i); }
+  float oargf(int i);                                            // soft-float: float in an argument slot
+  uint32_t objc_class_addr(const std::string& cls);
+  std::string objc_class_name_at(uint32_t addr);
+  uint32_t objc_new_object(const std::string& cls, uint32_t bytes = 16);
+  uint32_t objc_sel_addr(const std::string& sel);
+  bool objc_responds_to(const std::string& cls, const std::string& sel);
+  // Returns 0 = not handled (stop_reason set), 1 = HLE handled (caller must return_from_trap), 2 = jumped into guest IMP.
+  int objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start = 0);
+  // Host-side message call: runs a method to completion and returns r0 (saves/restores the CPU).
+  uint32_t objc_call(uint32_t self_or_class, const std::string& sel, std::initializer_list<uint32_t> args = {});
+
+  bool load_file(const std::string& path);
+  void load_objc_classes();
+  void log_objc_summary();
+  bool apply_section_relocs();
+  // Loads, runs for up to max_insns guest instructions and returns a human readable report.
+  std::string run_report(const std::string& path, uint64_t max_insns);
+
+  // ---- helpers for HLE functions
+  uint32_t arg(int i) { return i < 4 ? cpu.r[i] : mem.read32(cpu.r[13] + 4 * (i - 4)); }
+  void ret(uint32_t v) { cpu.r[0] = v; }
+  void ret64(uint64_t v) { cpu.r[0] = (uint32_t)v; cpu.r[1] = (uint32_t)(v >> 32); }
+  uint32_t guest_alloc(uint32_t size);
+  void guest_free(uint32_t p);
+  uint32_t guest_size(uint32_t p) { return p ? mem.read32(p - 8) : 0; }
+  uint32_t alloc_cstr(const std::string& s);
+  uint32_t call_guest(uint32_t addr, std::initializer_list<uint32_t> args);
+  void request_exit(int code, const std::string& why) { exited = true; exit_code = code; if (stop_reason.empty()) stop_reason = why; }
+  std::string format_c(uint32_t fmt, int first_slot, uint32_t va_list_ptr, bool use_va);
+  void out(const std::string& s);   // game output (printf/puts/NSLog)
+
+ private:
+  std::vector<uint8_t> file_bytes_;                       // raw Mach-O (kept for reloc parsing)
+  std::unordered_map<std::string, uint32_t> sel_ptrs_;    // selector string cache (guest addresses)
+  std::vector<std::string> trap_names_{""};
+  std::unordered_map<std::string, uint32_t> trap_ids_;
+  std::unordered_map<std::string, uint32_t> data_syms_;
+  uint32_t heap_ptr_ = 0x40000000;
+  uint32_t data_ptr_ = 0x60000000;
+  std::map<uint32_t, std::vector<uint32_t>> free_lists_;
+  uint32_t sp_top_ = 0x30000000;
+  uint32_t argv_ptr_ = 0, envp_ptr_ = 0, apple_ptr_ = 0;
+ public:
+  uint32_t trap_addr(const std::string& name);
+
+ private:
+  uint32_t symbol_addr(const std::string& name);
+  uint32_t data_symbol(const std::string& name, bool& is_data);
+  void bind_all();
+  void setup_stack();
+  Stop pump(uint64_t limit_icount);
+  bool dispatch_trap();
+  friend void install_hle(Core&);
+  friend void install_objc_hle(Core&);
+  friend void install_gl_hle(Core&);
+};
+
+void install_hle(Core& c);
+void install_objc_hle(Core& c);
+void install_gl_hle(Core& c);
+
+}  // namespace astral

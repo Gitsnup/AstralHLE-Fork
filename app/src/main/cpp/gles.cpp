@@ -1,0 +1,670 @@
+// AstralHLE core: software OpenGL ES 1.1 (fixed-function subset) + HLE bindings.
+#include "gles.h"
+#include "core.h"
+
+#define STB_IMAGE_WRITE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#include "stb_image_write.h"
+#include <cmath>
+#include <cstring>
+
+namespace astral {
+
+static inline float bits_to_float(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
+static inline uint32_t float_to_bits(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
+
+static void mat_identity(float* m) {
+  memset(m, 0, 64);
+  m[0] = m[5] = m[10] = m[15] = 1.0f;
+}
+static void mat_mul(float* out, const float* a, const float* b) {
+  float rr[16];
+  for (int c = 0; c < 4; c++)
+    for (int rw = 0; rw < 4; rw++) {
+      float s = 0;
+      for (int k = 0; k < 4; k++) s += a[k * 4 + rw] * b[c * 4 + k];
+      rr[c * 4 + rw] = s;
+    }
+  memcpy(out, rr, 64);
+}
+
+GlCtx* gl_ctx_create() {
+  GlCtx* g = new GlCtx;
+  mat_identity(g->model);
+  mat_identity(g->proj);
+  mat_identity(g->texm);
+  mat_identity(g->mvp);
+  g->fb.assign((size_t)g->fb_w * g->fb_h, 0xFF000000u);
+  return g;
+}
+void gl_ctx_destroy(GlCtx* ctx) { delete ctx; }
+
+void GlCtx::resize_fb(uint32_t w, uint32_t h) {
+  if (w && h && (w != fb_w || h != fb_h)) {
+    fb_w = w; fb_h = h;
+    fb.assign((size_t)w * h, 0xFF000000u);
+  }
+}
+void GlCtx::update_mvp() {
+  if (!mvp_dirty) return;
+  mat_mul(mvp, proj, model);
+  mvp_dirty = false;
+}
+
+static float* cur_mat(GlCtx& g) {
+  return g.matrix_mode == 0x1701 ? g.proj : g.matrix_mode == 0x1702 ? g.texm : g.model;
+}
+
+// ---- vertex attribute readers -------------------------------------------------
+static size_t type_size(uint32_t t) {
+  switch (t) {
+    case 0x1406: case 0x140C: return 4;      // FLOAT, FIXED
+    case 0x1403: case 0x1402: return 2;      // USHORT, SHORT
+    default: return 1;                        // UNSIGNED_BYTE and friends
+  }
+}
+static float read_comp(Core& c, uint32_t type, uint32_t addr) {
+  switch (type) {
+    case 0x1406: return bits_to_float(c.mem.read32(addr));
+    case 0x140C: return (int32_t)c.mem.read32(addr) / 65536.0f;
+    case 0x1403: return c.mem.read16(addr);
+    case 0x1402: return (int16_t)c.mem.read16(addr);
+    default:    return c.mem.read8(addr) / 255.0f;
+  }
+}
+
+static uint32_t blend_factor(uint32_t f, uint32_t dstc, uint32_t srcc, float sa) {
+  switch (f) {
+    case 0: return 0;
+    case 1: return 0xFFFFFFFF;
+    case 0x300: return dstc;
+    case 0x301: return 0xFFFFFFFF - dstc;
+    case 0x306: return srcc;
+    case 0x307: return 0xFFFFFFFF - srcc;
+    case 0x302: { uint8_t a = (uint8_t)(sa * 255.0f + 0.5f); return (a << 24) | (a << 16) | (a << 8) | a; }
+    case 0x303: { uint8_t a = (uint8_t)((1.0f - sa) * 255.0f + 0.5f); return (a << 24) | (a << 16) | (a << 8) | a; }
+    case 0x304: { uint8_t a = dstc >> 24; return (a << 24) | (a << 16) | (a << 8) | a; }
+    case 0x305: { uint8_t a = 255 - (dstc >> 24); return (a << 24) | (a << 16) | (a << 8) | a; }
+    default: return 0xFFFFFFFF;
+  }
+}
+
+struct Vtx { float x, y, z, w; float u, v; float r, g, b, a; };
+
+static uint32_t sample_tex(const GlTexture& t, float u, float v, bool linear, bool repeat_s, bool repeat_t) {
+  float fx = u * t.w - 0.5f, fy = v * t.h - 0.5f;
+  int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+  if (!linear) {
+    if (repeat_s) x0 = ((x0 % (int)t.w) + t.w) % t.w;
+    else x0 = x0 < 0 ? 0 : x0 >= (int)t.w ? (int)t.w - 1 : x0;
+    if (repeat_t) y0 = ((y0 % (int)t.h) + t.h) % t.h;
+    else y0 = y0 < 0 ? 0 : y0 >= (int)t.h ? (int)t.h - 1 : y0;
+    return t.px[(size_t)y0 * t.w + x0];
+  }
+  float tx = fx - x0, ty = fy - y0;
+  int x1 = x0 + 1, y1 = y0 + 1;
+  auto wrap = [repeat_s, repeat_t](int v, int max, bool rep) {
+    return rep ? ((v % max) + max) % max : v < 0 ? 0 : v >= max ? max - 1 : v;
+  };
+  x0 = wrap(x0, t.w, repeat_s); x1 = wrap(x1, t.w, repeat_s);
+  y0 = wrap(y0, t.h, repeat_t); y1 = wrap(y1, t.h, repeat_t);
+  uint32_t c00 = t.px[(size_t)y0 * t.w + x0], c10 = t.px[(size_t)y0 * t.w + x1];
+  uint32_t c01 = t.px[(size_t)y1 * t.w + x0], c11 = t.px[(size_t)y1 * t.w + x1];
+  uint32_t out = 0;
+  for (int ch = 0; ch < 4; ch++) {
+    int shift = (3 - ch) * 8;
+    float a = ((c00 >> shift) & 255) * (1 - tx) * (1 - ty) + ((c10 >> shift) & 255) * tx * (1 - ty) +
+              ((c01 >> shift) & 255) * (1 - tx) * ty + ((c11 >> shift) & 255) * tx * ty;
+    uint32_t val = (uint32_t)(a + 0.5f);
+    if (val > 255) val = 255;
+    out |= val << shift;
+  }
+  return out;
+}
+
+static void put_pixel(GlCtx& g, int x, int y, uint32_t col) {
+  if (x < 0 || y < 0 || x >= (int)g.fb_w || y >= (int)g.fb_h) return;
+  if (g.scissor) {
+    int sx = g.scissor_box[0], sy = g.fb_h - g.scissor_box[1] - g.scissor_box[3];
+    if (x < sx || y < sy || x >= sx + (int)g.scissor_box[2] || y >= sy + (int)g.scissor_box[3]) return;
+  }
+  uint32_t& dst = g.fb[(size_t)y * g.fb_w + x];
+  if (!g.blend) { dst = col; return; }
+  float sa = ((col >> 24) & 255) / 255.0f;
+  uint32_t f1 = blend_factor(g.blend_src, dst, col, sa);
+  uint32_t f2 = blend_factor(g.blend_dst, dst, col, sa);
+  uint32_t out = 0;
+  for (int ch = 0; ch < 4; ch++) {
+    int shift = (3 - ch) * 8;
+    uint32_t val = (((col >> shift) & 255) * (f1 >> shift) + ((dst >> shift) & 255) * (f2 >> shift)) / 255;
+    if (val > 255) val = 255;
+    out |= val << shift;
+  }
+  dst = out;
+}
+
+static void draw_span(GlCtx& g, float x0, float y0, float x1, float y1, const Vtx& a, const Vtx& b, const GlTexture* tex) {
+  // screen-space lerp of the fragment attrs along the segment; good enough for UI quads
+  float len = hypotf(x1 - x0, y1 - y0);
+  if (len > 4000) return;
+  int steps = (int)len + 1;
+  for (int i = 0; i <= steps; i++) {
+    float t = (float)i / steps;
+    float u = a.u + (b.u - a.u) * t, v = a.v + (b.v - a.v) * t;
+    float cr = a.r + (b.r - a.r) * t, cg = a.g + (b.g - a.g) * t;
+    float cb = a.b + (b.b - a.b) * t, ca = a.a + (b.a - a.a) * t;
+    uint32_t col = 0xFF000000u;
+    if (tex) {
+      uint32_t tc = sample_tex(*tex, u, v, g.tex_mag == 0x2601, g.tex_wrap_s == 0x2901, g.tex_wrap_t == 0x2901);
+      if (g.tex_env_mode == 0x2100) {  // GL_REPLACE
+        col = tc;
+      } else if (g.tex_env_mode == 0x1C01) {  // GL_MODULATE
+        uint32_t out = 0;
+        for (int ch = 0; ch < 4; ch++) {
+          int shift = (3 - ch) * 8;
+          uint32_t val = (uint32_t)((((tc >> shift) & 255) * (uint32_t)(cr * 255) / 255) + 0.5f);
+          if (val > 255) val = 255;
+          out |= val << shift;
+        }
+        col = out;
+      } else col = tc;
+      float ta = ((tc >> 24) & 255) / 255.0f;
+      cr *= ta; cg *= ta; cb *= ta; ca *= ta;
+      col &= 0x00FFFFFF;
+    }
+    col |= ((uint32_t)(ca * 255 + 0.5f) << 24);
+    put_pixel(g, (int)(x0 + (x1 - x0) * t), (int)(y0 + (y1 - y0) * t), col);
+  }
+}
+
+static void shade(GlCtx& g, Vtx& p, const GlTexture* tex) {
+  // transform by MVP and map to screen coords in-place
+  float x = p.x, y = p.y, z = p.z, w = p.w;
+  float cx = g.mvp[0] * x + g.mvp[4] * y + g.mvp[8] * z + g.mvp[12] * w;
+  float cy = g.mvp[1] * x + g.mvp[5] * y + g.mvp[9] * z + g.mvp[13] * w;
+  float cw = g.mvp[3] * x + g.mvp[7] * y + g.mvp[11] * z + g.mvp[15] * w;
+  float cz = g.mvp[2] * x + g.mvp[6] * y + g.mvp[10] * z + g.mvp[14] * w;
+  if (cw <= 0.0001f) { p.w = 0; return; }
+  float ndc_x = cx / cw, ndc_y = cy / cw;
+  p.x = g.viewport[0] + (ndc_x + 1.0f) * 0.5f * g.viewport[2];
+  p.y = g.viewport[1] + (ndc_y + 1.0f) * 0.5f * g.viewport[3];
+  p.y = g.fb_h - p.y;   // GL origin bottom-left -> buffer top-left
+  p.z = cz / cw;
+  p.w = 1;
+  (void)tex;
+}
+
+static void fill_tri(GlCtx& g, Vtx a, Vtx b, Vtx c, const GlTexture* tex) {
+  if (a.w == 0 || b.w == 0 || c.w == 0) return;
+  float minx = fminf(a.x, fminf(b.x, c.x)), maxx = fmaxf(a.x, fmaxf(b.x, c.x));
+  float miny = fminf(a.y, fminf(b.y, c.y)), maxy = fmaxf(a.y, fmaxf(b.y, c.y));
+  if (maxx - minx > 4000 || maxy - miny > 4000) return;
+  int x0 = (int)floorf(minx), x1 = (int)ceilf(maxx), y0 = (int)floorf(miny), y1 = (int)ceilf(maxy);
+  float denom = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
+  if (fabsf(denom) < 1e-6f) return;
+  for (int y = y0; y <= y1; y++)
+    for (int x = x0; x <= x1; x++) {
+      float px = x + 0.5f, py = y + 0.5f;
+      float l0 = ((b.y - c.y) * (px - c.x) + (c.x - b.x) * (py - c.y)) / denom;
+      float l1 = ((c.y - a.y) * (px - c.x) + (a.x - c.x) * (py - c.y)) / denom;
+      float l2 = 1 - l0 - l1;
+      if (l0 < -0.001f || l1 < -0.001f || l2 < -0.001f) continue;
+      float u = a.u * l0 + b.u * l1 + c.u * l2, v = a.v * l0 + b.v * l1 + c.v * l2;
+      float cr = a.r * l0 + b.r * l1 + c.r * l2, cg = a.g * l0 + b.g * l1 + c.g * l2;
+      float cb = a.b * l0 + b.b * l1 + c.b * l2, ca = a.a * l0 + b.a * l1 + c.a * l2;
+      uint32_t col = 0xFF000000u;
+      if (tex) {
+        uint32_t tc = sample_tex(*tex, u, v, g.tex_mag == 0x2601, g.tex_wrap_s == 0x2901, g.tex_wrap_t == 0x2901);
+        if (g.tex_env_mode == 0x2100) {
+          col = tc;
+        } else {  // GL_MODULATE (default)
+          uint32_t out = 0;
+          for (int ch = 0; ch < 4; ch++) {
+            int shift = (3 - ch) * 8;
+            uint32_t val = (uint32_t)((((tc >> shift) & 255) * (uint32_t)(cr * 255) / 255) + 0.5f);
+            if (val > 255) val = 255;
+            out |= val << shift;
+          }
+          col = out;
+        }
+        float ta = ((tc >> 24) & 255) / 255.0f;
+        cr *= ta; cg *= ta; cb *= ta; ca *= ta;
+        col &= 0x00FFFFFF;
+      }
+      col |= ((uint32_t)(ca * 255 + 0.5f) << 24);
+      put_pixel(g, x, y, col);
+    }
+}
+
+static void draw_mode(GlCtx& g, int mode, std::vector<Vtx>& vs) {
+  g.update_mvp();
+  const GlTexture* tex = g.tex2d && g.texs.count(g.cur_tex) ? &g.texs[g.cur_tex] : nullptr;
+  for (auto& p : vs) shade(g, p, tex);
+  auto vtx_at = [&](size_t i) -> Vtx& { return vs[i]; };
+  if (mode == 4 || mode == 5 || mode == 6) {
+    if (mode == 4) {
+      for (size_t i = 0; i + 2 < vs.size(); i += 3) fill_tri(g, vtx_at(i), vtx_at(i + 1), vtx_at(i + 2), tex);
+    } else if (mode == 5) {
+      for (size_t i = 0; i + 2 < vs.size(); i++)
+        fill_tri(g, vtx_at(i), vtx_at(i + 1), vtx_at(i + 2), tex);
+    } else {
+      for (size_t i = 2; i < vs.size(); i++) fill_tri(g, vtx_at(0), vtx_at(i - 1), vtx_at(i), tex);
+    }
+  } else if (mode == 0) {
+    for (auto& p : vs) {
+      uint32_t col = ((uint32_t)(p.a * 255) << 24) | ((uint32_t)(p.r * 255) << 16) | ((uint32_t)(p.g * 255) << 8) | (uint32_t)(p.b * 255);
+      put_pixel(g, (int)p.x, (int)p.y, col);
+    }
+  } else {
+    for (size_t i = 0; i + 1 < vs.size(); i++)
+      draw_span(g, vs[i].x, vs[i].y, vs[i + 1].x, vs[i + 1].y, vs[i], vs[i + 1], tex);
+    if (mode == 2 && vs.size() > 2)
+      draw_span(g, vs.back().x, vs.back().y, vs[0].x, vs[0].y, vs.back(), vs[0], tex);
+  }
+}
+
+static bool gather_vertices(GlCtx& g, Core& c, int first, int count, std::vector<Vtx>& vs) {
+  if (!g.vertex_en || !g.vsize) return false;
+  size_t vstride = g.va_stride ? g.va_stride : (size_t)g.vsize * type_size(g.vtype);
+  size_t tstride = g.ta_stride ? g.ta_stride : (size_t)g.tsize * type_size(g.ttype);
+  size_t cstride = g.ca_stride ? g.ca_stride : (size_t)g.csize * type_size(g.ctype);
+  for (int i = 0; i < count; i++) {
+    Vtx p;
+    uint32_t vp = g.va_vertex + (size_t)(first + i) * vstride;
+    p.x = read_comp(c, g.vtype, vp);
+    p.y = read_comp(c, g.vtype, vp + type_size(g.vtype));
+    p.z = g.vsize >= 3 ? read_comp(c, g.vtype, vp + 2 * type_size(g.vtype)) : 0.0f;
+    p.w = g.vsize >= 4 ? read_comp(c, g.vtype, vp + 3 * type_size(g.vtype)) : 1.0f;
+    if (g.texcoord_en && g.tsize) {
+      uint32_t tp = g.va_texcoord + (size_t)(first + i) * tstride;
+      p.u = read_comp(c, g.ttype, tp);
+      p.v = g.tsize >= 2 ? read_comp(c, g.ttype, tp + type_size(g.ttype)) : 0.0f;
+    } else { p.u = p.v = 0; }
+    if (g.color_en && g.csize) {
+      uint32_t cp = g.va_color + (size_t)(first + i) * cstride;
+      if (g.ctype == 0x1406) {
+        p.r = read_comp(c, 0x1406, cp); p.g = read_comp(c, 0x1406, cp + 4);
+        p.b = read_comp(c, 0x1406, cp + 8); p.a = g.csize >= 4 ? read_comp(c, 0x1406, cp + 12) : 1.0f;
+      } else {
+        p.r = read_comp(c, 0x1401, cp); p.g = read_comp(c, 0x1401, cp + 1);
+        p.b = read_comp(c, 0x1401, cp + 2); p.a = g.csize >= 4 ? read_comp(c, 0x1401, cp + 3) : 1.0f;
+      }
+    } else {
+      p.r = g.cur_color[0]; p.g = g.cur_color[1]; p.b = g.cur_color[2]; p.a = g.cur_color[3];
+    }
+    vs.push_back(p);
+  }
+  return true;
+}
+
+static bool upload_texture(Core& c, GlCtx& g, uint32_t target, uint32_t w, uint32_t h, uint32_t format, uint32_t type, uint32_t pixels) {
+  if (target != 0x0DE1 || !w || !h) return false;
+  GlTexture t;
+  t.w = w; t.h = h;
+  t.px.reserve((size_t)w * h);
+  int bpp = 0, comps = 0;
+  if (type == 0x1401) {                          // UNSIGNED_BYTE
+    if (format == 0x1908) { bpp = 4; comps = 4; }         // RGBA
+    else if (format == 0x1907) { bpp = 3; comps = 3; }    // RGB
+    else if (format == 0x1909) { bpp = 1; comps = 1; }    // LUMINANCE -> RGBA
+    else if (format == 0x1906) { bpp = 1; comps = 0; }    // ALPHA
+    else return false;
+  } else if (type == 0x8363) { bpp = 2; }                  // 565
+  else if (type == 0x8033) { bpp = 2; }                    // 4444
+  else if (type == 0x8034) { bpp = 2; }                    // 5551
+  else return false;
+  for (uint32_t y = 0; y < h; y++) {
+    for (uint32_t x = 0; x < w; x++) {
+      uint32_t off = (size_t)y * w * bpp + x * bpp;
+      uint32_t out = 0xFF000000u;
+      if (type == 0x1401 && comps == 4) {
+        uint32_t r = c.mem.read8(pixels + off), gg = c.mem.read8(pixels + off + 1);
+        uint32_t b = c.mem.read8(pixels + off + 2), a = c.mem.read8(pixels + off + 3);
+        out = (a << 24) | (b << 16) | (gg << 8) | r;
+      } else if (type == 0x1401 && comps == 3) {
+        uint32_t r = c.mem.read8(pixels + off), gg = c.mem.read8(pixels + off + 1), b = c.mem.read8(pixels + off + 2);
+        out = 0xFF000000u | (b << 16) | (gg << 8) | r;
+      } else if (type == 0x1401 && comps == 1) {
+        uint32_t l = c.mem.read8(pixels + off);
+        out = 0xFF000000u | (l << 16) | (l << 8) | l;
+      } else if (type == 0x1401 && comps == 0) {
+        uint32_t a = c.mem.read8(pixels + off);
+        out = a << 24;
+      } else if (type == 0x8363) {
+        uint32_t s = c.mem.read16(pixels + off);
+        uint32_t r = ((s >> 11) & 31) * 255 / 31, gg = ((s >> 5) & 63) * 255 / 63, b = (s & 31) * 255 / 31;
+        out = 0xFF000000u | (b << 16) | (gg << 8) | r;
+      } else if (type == 0x8033) {
+        uint32_t s = c.mem.read16(pixels + off);
+        uint32_t r = ((s >> 12) & 15) * 255 / 15, gg = ((s >> 8) & 15) * 255 / 15;
+        uint32_t b = ((s >> 4) & 15) * 255 / 15, a = (s & 15) * 255 / 15;
+        out = (a << 24) | (b << 16) | (gg << 8) | r;
+      } else if (type == 0x8034) {
+        uint32_t s = c.mem.read16(pixels + off);
+        uint32_t r = ((s >> 11) & 31) * 255 / 31, gg = ((s >> 6) & 31) * 255 / 31;
+        uint32_t b = ((s >> 1) & 31) * 255 / 31, a = (s & 1) ? 255 : 0;
+        out = (a << 24) | (b << 16) | (gg << 8) | r;
+      }
+      t.px.push_back(out);
+    }
+  }
+  g.texs[g.cur_tex] = std::move(t);
+  return true;
+}
+
+static void gl_tex_param(GlCtx& g, uint32_t pname, uint32_t v) {
+  switch (pname) {
+    case 0x2801: g.tex_min = v; break;   // GL_TEXTURE_MIN_FILTER
+    case 0x2800: g.tex_mag = v; break;   // GL_TEXTURE_MAG_FILTER
+    case 0x2802: g.tex_wrap_s = v; break;
+    case 0x2803: g.tex_wrap_t = v; break;
+  }
+}
+
+// ---- HLE bindings ---------------------------------------------------------------
+// ---- HLE bindings ---------------------------------------------------------------
+void install_gl_hle(Core& c) {
+  auto& F = c.fns;
+  GlCtx& g = *c.gl_ctx;
+  auto cur = [&]() -> float* { return cur_mat(g); };
+
+  F["_glMatrixMode"] = [&](Core& c) { g.matrix_mode = c.arg(0); c.ret(0); };
+  F["_glLoadIdentity"] = [&](Core& c) { mat_identity(cur()); g.mvp_dirty = true; c.ret(0); };
+  F["_glTranslatef"] = [&](Core& c) {
+    float* m = cur();
+    mat_identity(g.mvp);  // reuse as scratch
+    g.mvp[12] = bits_to_float(c.arg(0)); g.mvp[13] = bits_to_float(c.arg(1)); g.mvp[14] = bits_to_float(c.arg(2));
+    mat_mul(m, m, g.mvp);
+    g.mvp_dirty = true; c.ret(0);
+  };
+  F["_glScalef"] = [&](Core& c) {
+    float* m = cur();
+    mat_identity(g.mvp);
+    g.mvp[0] = bits_to_float(c.arg(0)); g.mvp[5] = bits_to_float(c.arg(1)); g.mvp[10] = bits_to_float(c.arg(2));
+    mat_mul(m, m, g.mvp);
+    g.mvp_dirty = true; c.ret(0);
+  };
+  F["_glRotatef"] = [&](Core& c) {
+    float deg = bits_to_float(c.arg(0)), x = bits_to_float(c.arg(1)), y = bits_to_float(c.arg(2)), z = bits_to_float(c.arg(3));
+    float len = sqrtf(x * x + y * y + z * z);
+    if (len < 1e-6f) { c.ret(0); return; }
+    x /= len; y /= len; z /= len;
+    float rad = deg * 3.14159265f / 180.0f, sn = sinf(rad), cs = cosf(rad), ic = 1 - cs;
+    float r[16] = {x * x * ic + cs, y * x * ic + z * sn, z * x * ic - y * sn, 0,
+                   x * y * ic - z * sn, y * y * ic + cs, z * y * ic + x * sn, 0,
+                   x * z * ic + y * sn, y * z * ic - x * sn, z * z * ic + cs, 0,
+                   0, 0, 0, 1};
+    float* m = cur();
+    mat_mul(g.mvp, r, m);
+    memcpy(m, g.mvp, 64);
+    g.mvp_dirty = true; c.ret(0);
+  };
+  F["_glOrthof"] = [&](Core& c) {
+    float l = bits_to_float(c.arg(0)), r = bits_to_float(c.arg(1)), b = bits_to_float(c.arg(2));
+    float t = bits_to_float(c.arg(3)), n = bits_to_float(c.arg(4)), f = bits_to_float(c.arg(5));
+    float m[16];
+    memset(m, 0, 64);
+    m[0] = 2 / (r - l); m[5] = 2 / (t - b); m[10] = -2 / (f - n);
+    m[12] = -(r + l) / (r - l); m[13] = -(t + b) / (t - b); m[14] = -(f + n) / (f - n); m[15] = 1;
+    float* cm = cur();
+    mat_mul(g.mvp, m, cm);
+    memcpy(cm, g.mvp, 64);
+    g.mvp_dirty = true; c.ret(0);
+  };
+  F["_glFrustumf"] = [&](Core& c) {
+    float l = bits_to_float(c.arg(0)), r = bits_to_float(c.arg(1)), b = bits_to_float(c.arg(2));
+    float t = bits_to_float(c.arg(3)), n = bits_to_float(c.arg(4)), f = bits_to_float(c.arg(5));
+    float m[16];
+    memset(m, 0, 64);
+    m[0] = 2 * n / (r - l); m[5] = 2 * n / (t - b); m[8] = (r + l) / (r - l);
+    m[9] = (t + b) / (t - b); m[10] = -(f + n) / (f - n); m[11] = -1; m[14] = -2 * f * n / (f - n);
+    float* cm = cur();
+    mat_mul(g.mvp, m, cm);
+    memcpy(cm, g.mvp, 64);
+    g.mvp_dirty = true; c.ret(0);
+  };
+  F["_glMultMatrixf"] = [&](Core& c) {
+    float m[16];
+    for (int i = 0; i < 16; i++) m[i] = bits_to_float(c.mem.read32(c.arg(0) + i * 4));
+    float* cm = cur();
+    mat_mul(g.mvp, m, cm);
+    memcpy(cm, g.mvp, 64);
+    g.mvp_dirty = true; c.ret(0);
+  };
+  F["_glPushMatrix"] = [&](Core& c) {
+    std::vector<float>& st = g.matrix_mode == 0x1701 ? g.stack_proj : g.matrix_mode == 0x1702 ? g.stack_tx : g.stack_mv;
+    if (st.size() < 16 * 32) st.insert(st.end(), cur(), cur() + 16);
+    c.ret(0);
+  };
+  F["_glPopMatrix"] = [&](Core& c) {
+    std::vector<float>& st = g.matrix_mode == 0x1701 ? g.stack_proj : g.matrix_mode == 0x1702 ? g.stack_tx : g.stack_mv;
+    if (st.size() >= 64) { memcpy(cur(), &st[st.size() - 16], 64); st.resize(st.size() - 16); g.mvp_dirty = true; }
+    c.ret(0);
+  };
+  F["_glViewport"] = [&](Core& c) {
+    g.viewport[0] = c.arg(0); g.viewport[1] = c.arg(1); g.viewport[2] = c.arg(2); g.viewport[3] = c.arg(3);
+    g.resize_fb(g.viewport[2], g.viewport[3]);
+    c.ret(0);
+  };
+  F["_glClearColor"] = [&](Core& c) {
+    g.clear_color[0] = bits_to_float(c.arg(0)); g.clear_color[1] = bits_to_float(c.arg(1));
+    g.clear_color[2] = bits_to_float(c.arg(2)); g.clear_color[3] = bits_to_float(c.arg(3));
+    c.ret(0);
+  };
+  F["_glClear"] = [&](Core& c) {
+    if (c.arg(0) & 0x4000) {
+      uint32_t col = ((uint32_t)(g.clear_color[3] * 255) << 24) | ((uint32_t)(g.clear_color[2] * 255) << 16) |
+                     ((uint32_t)(g.clear_color[1] * 255) << 8) | (uint32_t)(g.clear_color[0] * 255);
+      for (uint32_t i = 0; i < g.fb_w * g.fb_h; i++) g.fb[i] = col;
+    }
+    c.ret(0);
+  };
+  F["_glColor4f"] = [&](Core& c) {
+    g.cur_color[0] = bits_to_float(c.arg(0)); g.cur_color[1] = bits_to_float(c.arg(1));
+    g.cur_color[2] = bits_to_float(c.arg(2)); g.cur_color[3] = bits_to_float(c.arg(3));
+    c.ret(0);
+  };
+  F["_glColor4ub"] = [&](Core& c) {
+    uint32_t v = c.arg(0);
+    g.cur_color[0] = (v & 255) / 255.0f; g.cur_color[1] = ((v >> 8) & 255) / 255.0f;
+    g.cur_color[2] = ((v >> 16) & 255) / 255.0f; g.cur_color[3] = ((v >> 24) & 255) / 255.0f;
+    c.ret(0);
+  };
+  F["_glEnable"] = [&](Core& c) {
+    switch (c.arg(0)) {
+      case 0x0DE1: g.tex2d = true; break;
+      case 0x0BE2: g.blend = true; break;
+      case 0x0BD1: g.depth_test = true; break;
+      case 0x0C11: g.scissor = true; break;
+      case 0x0BC0: g.alpha_test = true; break;
+      case 0x8074: g.vertex_en = true; break;
+      case 0x8075: g.normal_en = true; break;
+      case 0x8076: g.color_en = true; break;
+      case 0x8078: g.texcoord_en = true; break;
+    }
+    c.ret(0);
+  };
+  F["_glDisable"] = [&](Core& c) {
+    switch (c.arg(0)) {
+      case 0x0DE1: g.tex2d = false; break;
+      case 0x0BE2: g.blend = false; break;
+      case 0x0BD1: g.depth_test = false; break;
+      case 0x0C11: g.scissor = false; break;
+      case 0x0BC0: g.alpha_test = false; break;
+      case 0x8074: g.vertex_en = false; break;
+      case 0x8075: g.normal_en = false; break;
+      case 0x8076: g.color_en = false; break;
+      case 0x8078: g.texcoord_en = false; break;
+    }
+    c.ret(0);
+  };
+  F["_glEnableClientState"] = F["_glEnable"];
+  F["_glDisableClientState"] = F["_glDisable"];
+  F["_glBlendFunc"] = [&](Core& c) { g.blend_src = c.arg(0); g.blend_dst = c.arg(1); c.ret(0); };
+  F["_glBindTexture"] = [&](Core& c) { g.cur_tex = c.arg(1); c.ret(0); };
+  F["_glTexParameteri"] = [&](Core& c) { gl_tex_param(g, c.arg(1), c.arg(2)); c.ret(0); };
+  F["_glTexParameterf"] = F["_glTexParameteri"];
+  F["_glTexEnvi"] = [&](Core& c) { if (c.arg(1) == 0x1C00) g.tex_env_mode = c.arg(2); c.ret(0); };
+  F["_glTexEnvf"] = F["_glTexEnvi"];
+  F["_glTexEnvfv"] = [&](Core& c) {
+    if (c.arg(1) == 0x1C01) for (int i = 0; i < 4; i++) g.tex_env_color[i] = bits_to_float(c.mem.read32(c.arg(2) + i * 4));
+    c.ret(0);
+  };
+  F["_glPixelStorei"] = [&](Core& c) { c.ret(0); };
+  F["_glVertexPointer"] = [&](Core& c) {
+    g.vsize = (uint8_t)c.arg(0); g.vtype = c.arg(1); g.va_stride = c.arg(2); g.va_vertex = c.arg(3);
+    c.ret(0);
+  };
+  F["_glTexCoordPointer"] = [&](Core& c) {
+    g.tsize = (uint8_t)c.arg(0); g.ttype = c.arg(1); g.ta_stride = c.arg(2); g.va_texcoord = c.arg(3);
+    c.ret(0);
+  };
+  F["_glColorPointer"] = [&](Core& c) {
+    g.csize = (uint8_t)c.arg(0); g.ctype = c.arg(1); g.ca_stride = c.arg(2); g.va_color = c.arg(3);
+    c.ret(0);
+  };
+  F["_glNormalPointer"] = [&](Core& c) {
+    g.ntype = c.arg(1); g.na_stride = c.arg(2); g.va_normal = c.arg(3);
+    c.ret(0);
+  };
+  F["_glDrawArrays"] = [&](Core& c) {
+  c.gl_draws++;
+    int mode = (int)c.arg(0), first = (int)c.arg(1), count = (int)c.arg(2);
+    if (count > 0 && count < 65536) {
+      std::vector<Vtx> vs;
+      if (gather_vertices(g, c, first, count, vs)) draw_mode(g, mode, vs);
+      g.draw_calls++;
+    }
+    c.ret(0);
+  };
+  F["_glDrawElements"] = [&](Core& c) {
+    int mode = (int)c.arg(0), count = (int)c.arg(1);
+    uint32_t type = c.arg(2), idxp = c.arg(3);
+    if (count > 0 && count < 65536) {
+      std::vector<Vtx> raw;
+      if (gather_vertices(g, c, 0, count, raw)) {   // indices index into all arrays from 0
+        std::vector<Vtx> vs;
+        for (int i = 0; i < count; i++) {
+          uint32_t idx = type == 0x1403 ? c.mem.read16(idxp + i * 2) : c.mem.read8(idxp + i);
+          if (idx < raw.size()) vs.push_back(raw[idx]);
+        }
+        draw_mode(g, mode, vs);
+      }
+      g.draw_calls++;
+    }
+    c.ret(0);
+  };
+  F["_glTexImage2D"] = [&](Core& c) {
+  c.gl_teximgs++;
+    // target, level, internal, w, h, border, format, type, pixels
+    uint32_t w = c.arg(3), h = c.arg(4), format = c.arg(6), type = c.arg(7), px = c.arg(8);
+    if (w && h && w <= 4096 && h <= 4096 && px) upload_texture(c, g, c.arg(0), w, h, format, type, px);
+    c.ret(0);
+  };
+  F["_glCompressedTexImage2D"] = [&](Core& c) { c.ret(0); };
+  F["_glCopyTexImage2D"] = [&](Core& c) { c.ret(0); };
+  F["_glDeleteTextures"] = [&](Core& c) {
+    uint32_t n = c.arg(0), p = c.arg(1);
+    for (uint32_t i = 0; i < n && i < 64; i++) g.texs.erase(c.mem.read32(p + i * 4));
+    c.ret(0);
+  };
+  F["_glGenTextures"] = [&](Core& c) {
+    uint32_t n = c.arg(0), p = c.arg(1);
+    for (uint32_t i = 0; i < n && i < 64; i++) { c.mem.write32(p + i * 4, g.next_tex_id); g.next_tex_id++; }
+    c.ret(0);
+  };
+  F["_glIsTexture"] = [&](Core& c) { c.ret(g.texs.count(c.arg(0)) ? 1 : 0); };
+  F["_glReadPixels"] = [&](Core& c) {
+    int x = (int)c.arg(0), y = (int)c.arg(1), w = (int)c.arg(2), h = (int)c.arg(3);
+    uint32_t fmt = c.arg(4), type = c.arg(5), buf = c.arg(6);
+    if (fmt == 0x1908 && type == 0x1401 && w > 0 && h > 0) {
+      for (int j = 0; j < h; j++) {
+        int fy = g.fb_h - 1 - (y + j);
+        for (int i = 0; i < w; i++) {
+          uint32_t col = (x + i < 0 || x + i >= (int)g.fb_w || fy < 0 || fy >= (int)g.fb_h) ? 0 : g.fb[(size_t)fy * g.fb_w + x + i];
+          c.mem.write8(buf + (size_t)(j * w + i) * 4, col & 255);
+          c.mem.write8(buf + (size_t)(j * w + i) * 4 + 1, (col >> 8) & 255);
+          c.mem.write8(buf + (size_t)(j * w + i) * 4 + 2, (col >> 16) & 255);
+          c.mem.write8(buf + (size_t)(j * w + i) * 4 + 3, (col >> 24) & 255);
+        }
+      }
+    }
+    c.ret(0);
+  };
+  F["_glGetError"] = [](Core& c) { c.ret(0); };
+  F["_glCheckFramebufferStatusOES"] = [](Core& c) { c.ret(0x8CD5); };   // GL_FRAMEBUFFER_COMPLETE_OES
+  F["_glGetString"] = [&](Core& c) {
+    uint32_t name = c.arg(0);
+    const char* s = name == 0x1F02 ? "OpenGL ES-CM 1.1" : name == 0x1F01 ? "AstralHLE" : "1.1";
+    c.ret(c.alloc_cstr(s));
+  };
+  F["_glGetIntegerv"] = [&](Core& c) {
+    switch (c.arg(0)) {
+      case 0x0DFA: c.mem.write32(c.arg(1), (int32_t)g.viewport[2]); break;   // GL_VIEWPORT w
+      case 0x0D55: c.mem.write32(c.arg(1), 1); break;                        // GL_MAX_TEXTURE_UNITS
+      default: c.mem.write32(c.arg(1), 0);
+    }
+    c.ret(0);
+  };
+  F["_glGetFloatv"] = [&](Core& c) {
+    if (c.arg(0) == 0x0BA6) {   // GL_MODELVIEW_MATRIX
+      float* m = g.matrix_mode == 0x1701 ? g.proj : g.model;
+      for (int i = 0; i < 16; i++) c.mem.write32(c.arg(1) + i * 4, float_to_bits(m[i]));
+    }
+    c.ret(0);
+  };
+  F["_glGetBooleanv"] = [&](Core& c) { c.mem.write8(c.arg(1), 0); c.ret(0); };
+  F["_glGetTexParameteri"] = [&](Core& c) {
+    uint32_t v = 0;
+    if (c.arg(1) == 0x2801 || c.arg(1) == 0x2800) v = 0x2601;
+    else if (c.arg(1) == 0x2802 || c.arg(1) == 0x2803) v = 0x812F;
+    c.mem.write32(c.arg(2), v); c.ret(0);
+  };
+  F["_glGetTexParameteriv"] = F["_glGetTexParameteri"];
+  F["_glGetTexParameterfv"] = [&](Core& c) { F["_glGetTexParameteri"](c); c.ret(0); };
+  F["_glGetTexEnviv"] = [&](Core& c) { c.mem.write32(c.arg(2), g.tex_env_mode); c.ret(0); };
+  F["_glGetRenderbufferParameterivOES"] = [&](Core& c) { c.mem.write32(c.arg(2), g.fb_w); c.ret(0); };
+  F["_glGetFramebufferAttachmentParameterivOES"] = [&](Core& c) { c.mem.write32(c.arg(3), 0); c.ret(0); };
+  F["_glGetProgramiv"] = [&](Core& c) { c.mem.write32(c.arg(2), 1); c.ret(0); };
+  F["_glGetShaderiv"] = [&](Core& c) { c.mem.write32(c.arg(2), 1); c.ret(0); };
+  F["_glActiveTexture"] = [&](Core& c) { g.active_texture = c.arg(0); c.ret(0); };
+  F["_glClientActiveTexture"] = [&](Core& c) { c.ret(0); };
+
+  // everything else (buffer objects, shaders, fixed-function lighting, hints) is a no-op
+  for (const char* n : {"_glAlphaFunc", "_glAttachShader", "_glBindAttribLocation", "_glBindBuffer",
+                        "_glBindFramebufferOES", "_glBindRenderbufferOES", "_glBufferData", "_glBufferSubData",
+                        "_glClearDepthf", "_glClearStencil", "_glClipPlanef", "_glColorMask", "_glColorPointer",
+                        "_glCompileShader", "_glCreateProgram", "_glCreateShader", "_glCullFace",
+                        "_glDeleteBuffers", "_glDeleteFramebuffersOES", "_glDeleteRenderbuffersOES",
+                        "_glDeleteShader", "_glDepthFunc", "_glDepthMask", "_glDepthRangef", "_glDetachShader",
+                        "_glFramebufferRenderbufferOES", "_glFrontFace", "_glGenerateMipmapOES", "_glGetBufferParameteriv",
+                        "_glGetClipPlanef", "_glGetProgramInfoLog", "_glGetShaderInfoLog", "_glGetShaderPrecisionFormat",
+                        "_glGetShaderSource", "_glHint", "_glLightModelf", "_glLightModelfv", "_glLightf", "_glLightfv",
+                        "_glLineWidth", "_glLinkProgram", "_glMaterialf", "_glMaterialfv", "_glPointParameterf",
+                        "_glPointParameterfv", "_glPointSize", "_glPolygonOffset", "_glReleaseShaderCompiler",
+                        "_glRenderbufferStorageOES", "_glSampleCoverage", "_glShaderBinary", "_glShaderSource",
+                        "_glStencilFunc", "_glStencilMask", "_glStencilOp", "_glUniform1f", "_glUniform1i",
+                        "_glUniform2f", "_glUniform3f", "_glUniform4f", "_glUniformMatrix4fv", "_glUseProgram",
+                        "_glValidateProgram", "_glVertexAttribPointer", "_glFinish", "_glFlush", "_glGenBuffers",
+                        "_glGenFramebuffersOES", "_glGenRenderbuffersOES"})
+    F[n] = [](Core& c) { c.ret(0); };
+}
+
+
+bool gl_dump_png(Core& c, const char* path) {
+  if (!c.gl_ctx) return false;
+  GlCtx& g = *c.gl_ctx;
+  if (g.fb.empty()) return false;
+  std::vector<uint8_t> tmp(g.fb_w * g.fb_h * 4);
+  for (uint32_t y = 0; y < g.fb_h; y++) {
+    const uint32_t* row = &g.fb[(g.fb_h - 1 - y) * g.fb_w];   // GL origin is bottom-left
+    for (uint32_t x = 0; x < g.fb_w; x++) {
+      uint32_t px = row[x];
+      uint8_t* d = &tmp[(y * g.fb_w + x) * 4];
+      d[0] = (px >> 16) & 255; d[1] = (px >> 8) & 255; d[2] = px & 255; d[3] = (px >> 24) & 255;
+    }
+  }
+  return stbi_write_png(path, (int)g.fb_w, (int)g.fb_h, 4, tmp.data(), (int)g.fb_w * 4) != 0;
+}
+
+}  // namespace astral

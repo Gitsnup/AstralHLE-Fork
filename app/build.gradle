@@ -1,0 +1,35 @@
+plugins {
+    id 'com.android.application'
+    id 'org.jetbrains.kotlin.android'
+}
+
+android {
+    namespace 'com.astralhle.app'
+    compileSdk 34
+
+    defaultConfig {
+        applicationId "com.astralhle.app"
+        minSdk 24          // Android 7.0 and newer, one APK for all
+        targetSdk 34
+        versionCode 4
+        versionName "0.2.1"
+        ndk { abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64' }
+    }
+
+    externalNativeBuild {
+        cmake { path "src/main/cpp/CMakeLists.txt" }
+    }
+
+    buildFeatures { buildConfig true }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    kotlinOptions { jvmTarget = '1.8' }
+
+    lint {
+        abortOnError false
+        checkReleaseBuilds false
+    }
+}
