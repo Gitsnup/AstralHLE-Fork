@@ -29,7 +29,7 @@ object Library {
     private fun save(c: Context, l: List<Game>) {
         val arr = JSONArray()
         l.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("icon", it.hasIcon)) }
-        Prefs.setGamesJson(c, arr.toString())
+        Prefs.setStr(c, "games", arr.toString())
     }
 
     fun remove(c: Context, g: Game) {
