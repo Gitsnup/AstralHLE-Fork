@@ -14,13 +14,16 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Extract app module from app.zip (if not already committed)
+      - name: Prepare app module (committed app/ preferred; app.zip fallback)
         run: |
-          if [ ! -d app ]; then
+          if [ -d app ]; then
+            echo "Using committed app/ sources (canonical; app.zip kept as historical snapshot)"
+          elif [ -f app.zip ]; then
             unzip -q app.zip
             echo "Extracted app/ from app.zip"
           else
-            echo "Using committed app/ sources"
+            echo "::error::No app/ directory and no app.zip found"
+            exit 1
           fi
 
       - name: Set up JDK 17
