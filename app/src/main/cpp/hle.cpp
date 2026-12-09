@@ -279,6 +279,46 @@ void install_hle(Core& core) {
   F["_atan2"] = [](Core& c) { ret_double(c, std::atan2(bits_to_double(c.arg(0), c.arg(1)), bits_to_double(c.arg(2), c.arg(3)))); };
   F["_fmodf"] = [](Core& c) { ret_float(c, std::fmod(bits_to_float(c.arg(0)), bits_to_float(c.arg(1)))); };
   F["_fmod"] = [](Core& c) { ret_double(c, std::fmod(bits_to_double(c.arg(0), c.arg(1)), bits_to_double(c.arg(2), c.arg(3)))); };
+
+  // ---- ARM VFP soft-float helpers (AAPCS: floats/doubles travel in core registers)
+  F["___addsf3vfp"] = [](Core& c) { ret_float(c, bits_to_float(c.arg(0)) + bits_to_float(c.arg(1))); };
+  F["___subsf3vfp"] = [](Core& c) { ret_float(c, bits_to_float(c.arg(0)) - bits_to_float(c.arg(1))); };
+  F["___mulsf3vfp"] = [](Core& c) { ret_float(c, bits_to_float(c.arg(0)) * bits_to_float(c.arg(1))); };
+  F["___divsf3vfp"] = [](Core& c) { ret_float(c, bits_to_float(c.arg(0)) / bits_to_float(c.arg(1))); };
+  F["___negsf2vfp"] = [](Core& c) { ret_float(c, -bits_to_float(c.arg(0))); };
+  F["___adddf3vfp"] = [](Core& c) { ret_double(c, bits_to_double(c.arg(0), c.arg(1)) + bits_to_double(c.arg(2), c.arg(3))); };
+  F["___subdf3vfp"] = [](Core& c) { ret_double(c, bits_to_double(c.arg(0), c.arg(1)) - bits_to_double(c.arg(2), c.arg(3))); };
+  F["___muldf3vfp"] = [](Core& c) { ret_double(c, bits_to_double(c.arg(0), c.arg(1)) * bits_to_double(c.arg(2), c.arg(3))); };
+  F["___divdf3vfp"] = [](Core& c) { ret_double(c, bits_to_double(c.arg(0), c.arg(1)) / bits_to_double(c.arg(2), c.arg(3))); };
+  F["___negdf2vfp"] = [](Core& c) { ret_double(c, -bits_to_double(c.arg(0), c.arg(1))); };
+  F["___extendsfdf2vfp"] = [](Core& c) { ret_double(c, (double)bits_to_float(c.arg(0))); };
+  F["___truncdfsf2vfp"] = [](Core& c) { ret_float(c, (float)bits_to_double(c.arg(0), c.arg(1))); };
+  F["___fixsfsi"] = [](Core& c) { c.ret((uint32_t)(int32_t)bits_to_float(c.arg(0))); };
+  F["___fixdfsi"] = [](Core& c) { c.ret((uint32_t)(int32_t)bits_to_double(c.arg(0), c.arg(1))); };
+  F["___floatsisf"] = [](Core& c) { ret_float(c, (float)(int32_t)c.arg(0)); };
+  F["___floatsidf"] = [](Core& c) { ret_double(c, (double)(int32_t)c.arg(0)); };
+  // These helpers return a boolean (1 = true, 0 = false); the compiler tests the
+  // result with `cmp r0, #0` + beq/bne, not with the -1/0/1 ordering result.
+  F["___gtsf2vfp"] = [](Core& c) { c.ret(bits_to_float(c.arg(0)) > bits_to_float(c.arg(1)) ? 1 : 0); };
+  F["___gesf2vfp"] = [](Core& c) { c.ret(bits_to_float(c.arg(0)) >= bits_to_float(c.arg(1)) ? 1 : 0); };
+  F["___ltsf2vfp"] = [](Core& c) { c.ret(bits_to_float(c.arg(0)) < bits_to_float(c.arg(1)) ? 1 : 0); };
+  F["___lesf2vfp"] = [](Core& c) { c.ret(bits_to_float(c.arg(0)) <= bits_to_float(c.arg(1)) ? 1 : 0); };
+  F["___eqsf2vfp"] = [](Core& c) { c.ret(bits_to_float(c.arg(0)) == bits_to_float(c.arg(1)) ? 1 : 0); };
+  F["___nesf2vfp"] = [](Core& c) { c.ret(bits_to_float(c.arg(0)) != bits_to_float(c.arg(1)) ? 1 : 0); };
+  F["___unordsf2vfp"] = [](Core& c) {
+    float a = bits_to_float(c.arg(0)), b = bits_to_float(c.arg(1));
+    c.ret((a != a || b != b) ? 1 : 0);
+  };
+  F["___gtdf2vfp"] = [](Core& c) { c.ret(bits_to_double(c.arg(0), c.arg(1)) > bits_to_double(c.arg(2), c.arg(3)) ? 1 : 0); };
+  F["___gedf2vfp"] = [](Core& c) { c.ret(bits_to_double(c.arg(0), c.arg(1)) >= bits_to_double(c.arg(2), c.arg(3)) ? 1 : 0); };
+  F["___ltdf2vfp"] = [](Core& c) { c.ret(bits_to_double(c.arg(0), c.arg(1)) < bits_to_double(c.arg(2), c.arg(3)) ? 1 : 0); };
+  F["___ledf2vfp"] = [](Core& c) { c.ret(bits_to_double(c.arg(0), c.arg(1)) <= bits_to_double(c.arg(2), c.arg(3)) ? 1 : 0); };
+  F["___eqdf2vfp"] = [](Core& c) { c.ret(bits_to_double(c.arg(0), c.arg(1)) == bits_to_double(c.arg(2), c.arg(3)) ? 1 : 0); };
+  F["___nedf2vfp"] = [](Core& c) { c.ret(bits_to_double(c.arg(0), c.arg(1)) != bits_to_double(c.arg(2), c.arg(3)) ? 1 : 0); };
+  F["___unorddf2vfp"] = [](Core& c) {
+    double a = bits_to_double(c.arg(0), c.arg(1)), b = bits_to_double(c.arg(2), c.arg(3));
+    c.ret((a != a || b != b) ? 1 : 0);
+  };
   (void)rd;
 }
 
