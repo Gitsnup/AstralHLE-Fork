@@ -24,6 +24,7 @@ namespace astral {
 namespace {
 
 std::string hex(uint32_t v) { char b[16]; snprintf(b, sizeof b, "0x%08x", v); return b; }
+float f32b(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
 
 // ---- NSString objects: isa at +0, payload C string pointer at +4
 uint32_t nsstring(Core& c, const std::string& s) {
@@ -191,7 +192,34 @@ uint32_t nsarray(Core& c, const std::vector<uint32_t>& items) {
   return obj;
 }
 
+// ---- view geometry helpers (HLE-created views keep their frame in the object)
+float fbits(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
+uint32_t b32(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
+void set_rect(Core& c, uint32_t obj, float x, float y, float w, float h) {
+  c.mem.write32(obj + 4, b32(x)); c.mem.write32(obj + 8, b32(y));
+  c.mem.write32(obj + 12, b32(w)); c.mem.write32(obj + 16, b32(h));
+}
+void get_rect(Core& c, uint32_t obj, float r[4]) {
+  r[0] = fbits(c.mem.read32(obj + 4)); r[1] = fbits(c.mem.read32(obj + 8));
+  r[2] = fbits(c.mem.read32(obj + 12)); r[3] = fbits(c.mem.read32(obj + 16));
+}
+void write_rect(Core& c, uint32_t dest, float x, float y, float w, float h) {
+  if (!dest) return;
+  c.mem.write32(dest, b32(x)); c.mem.write32(dest + 4, b32(y));
+  c.mem.write32(dest + 8, b32(w)); c.mem.write32(dest + 12, b32(h));
+}
+
 }  // namespace
+
+uint32_t Core::load_image(const std::string& name) {
+  std::string base = (game_dir.empty() ? bundle_dir : game_dir) + "/" + name;
+  uint32_t img = image_from_file(*this, base);
+  if (!img) {
+    size_t dot = name.rfind('.');
+    if (dot == std::string::npos) img = image_from_file(*this, base + ".png");
+  }
+  return img;
+}
 
 // --------------------------------------------------------------------------
 // Class loading: walk __objc_classlist / __objc_catlist and record every class
@@ -201,16 +229,17 @@ uint32_t nsarray(Core& c, const std::vector<uint32_t>& items) {
 void Core::load_objc_classes() {
   auto load_method_list = [&](uint32_t p, ObjcClass& cls) {
     if (!p || p >= 0xFFFF0000u) return;
-    uint32_t entsize = mem.read32(p), count = mem.read32(p + 4);
-    if (!entsize || entsize > 64 || !count || count > 4096) return;
+    uint32_t raw = mem.read32(p), count = mem.read32(p + 4);
+    uint32_t entsize = raw & ~3u;          // low 2 bits are method-list flags
+    if (!entsize) entsize = 12;
+    if (entsize > 64 || !count || count > 4096) return;
     for (uint32_t i = 0; i < count; i++) {
       uint32_t e = p + 8 + i * entsize;
       std::string sel = mem.cstring(mem.read32(e), 200);
       uint32_t imp = mem.read32(e + 8);
-      if (!sel.empty() && imp && (imp & 1) == 0) {
-        if (imp < 0x1000u) continue;   // imp must be in mapped code
-        cls.guest_methods[sel] = imp;
-      }
+      // IMPs of Thumb methods have bit 0 set; keep the bit so dispatch can set
+      // the Thumb state and mask it off before jumping.
+      if (!sel.empty() && imp && (imp & ~1u) >= 0x1000u) cls.guest_methods[sel] = imp;
     }
   };
 
@@ -236,6 +265,19 @@ void Core::load_objc_classes() {
         cls.metaclass = mem.read32(p);
         cls.instance_size = mem.read32(ro + 8);
         load_method_list(mem.read32(ro + 20), cls);
+        // class_ro_t.ivars: ivar_list_t { entsizeAndFlags, count, ivar_t[] }
+        uint32_t ivars = mem.read32(ro + 28);
+        if (ivars) {
+          uint32_t es = mem.read32(ivars) & ~3u; if (!es) es = 20;
+          uint32_t cnt = mem.read32(ivars + 4);
+          if (es >= 12 && cnt < 1024) {
+            for (uint32_t k = 0; k < cnt; k++) {
+              uint32_t e = ivars + 8 + k * es;
+              std::string in = mem.cstring(mem.read32(e + 4), 128);
+              if (!in.empty()) objc_ivars[name][in] = mem.read32(mem.read32(e));
+            }
+          }
+        }
         objc_class_by_addr[p] = name;
         if (cls.metaclass) {
           // metaclass: same layout; its ro holds the class methods
@@ -269,6 +311,33 @@ uint32_t Core::objc_class_addr(const std::string& cls) {
   return trap_addr("_OBJC_CLASS_$_" + cls);
 }
 
+uint32_t Core::objc_ivar_offset(const std::string& cls, const std::string& name) {
+  std::string c = cls;
+  for (int hop = 0; hop < 24 && !c.empty(); hop++) {
+    auto it = objc_ivars.find(c);
+    if (it != objc_ivars.end()) {
+      auto jt = it->second.find(name);
+      if (jt != it->second.end()) return jt->second;
+    }
+    auto gc = objc_classes.find(c);
+    if (gc != objc_classes.end()) { c = gc->second.super_addr ? objc_class_name_at(gc->second.super_addr) : std::string(); continue; }
+    auto hs = objc_hle_super.find(c);
+    if (hs != objc_hle_super.end() && !hs->second.empty()) { c = hs->second; continue; }
+    break;
+  }
+  return 0;
+}
+
+uint32_t Core::objc_superclass(uint32_t cls_addr) {
+  std::string n = objc_class_name_at(cls_addr);
+  if (n.empty()) return 0;
+  auto it = objc_classes.find(n);
+  if (it != objc_classes.end()) return it->second.super_addr;
+  auto hs = objc_hle_super.find(n);
+  if (hs != objc_hle_super.end() && !hs->second.empty()) return objc_class_addr(hs->second);
+  return 0;
+}
+
 std::string Core::objc_class_name_at(uint32_t addr) {
   if (addr >= TRAP_BASE && addr < TRAP_END) {
     uint32_t id = (addr - TRAP_BASE) >> 2;
@@ -284,8 +353,17 @@ std::string Core::objc_class_name_at(uint32_t addr) {
   return std::string();
 }
 
+// View-like HLE objects keep a frame, alpha, flags and a color/image pointer.
+static bool view_like(const std::string& cls) {
+  return cls == "UIView" || cls == "UIWindow" || cls == "UIImageView" || cls == "UILabel" ||
+         cls == "UIControl" || cls == "UIButton" || cls == "UIScrollView" || cls == "UIWebView" ||
+         cls == "UIAlertView" || cls == "UIActionSheet" || cls == "UIActivityIndicatorView" ||
+         cls == "UIToolbar" || cls == "UINavigationBar" || cls == "UITabBar";
+}
+
 uint32_t Core::objc_new_object(const std::string& cls, uint32_t bytes) {
   uint32_t sz = bytes;
+  if (view_like(cls) && sz < 40) sz = 40;
   auto it = objc_classes.find(cls);
   if (it != objc_classes.end() && it->second.instance_size > sz) sz = it->second.instance_size;
   uint32_t obj = guest_alloc(sz);
@@ -313,6 +391,8 @@ bool Core::objc_responds_to(const std::string& cls, const std::string& sel) {
       c = gc->second.super_addr ? objc_class_name_at(gc->second.super_addr) : std::string();
       continue;
     }
+    auto hs = objc_hle_super.find(c);
+    if (hs != objc_hle_super.end() && !hs->second.empty()) { c = hs->second; continue; }
     break;
   }
   return sel == "init" || sel == "self" || sel == "class" || sel == "retain" || sel == "release" ||
@@ -352,6 +432,7 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
       hle_calls++;
       recent_calls.push_back(c + "|" + sel);
       if (recent_calls.size() > 24) recent_calls.erase(recent_calls.begin());
+      cpu.r[0] = self;   // stret calls put the return buffer in r0; handlers use r0 as self
       hm->second(*this);
       return exited ? 0 : 1;
     }
@@ -370,7 +451,9 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
       c = sup ? objc_class_name_at(sup) : std::string();
       continue;
     }
-    break;   // HLE-only class: no guest superclass chain to follow
+    auto hs = objc_hle_super.find(c);
+    if (hs != objc_hle_super.end() && !hs->second.empty()) { c = hs->second; continue; }
+    break;   // HLE-only class: no superclass left to follow
   }
 
   // NSObject fallbacks
@@ -399,7 +482,12 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   if (!objc_missed.empty() && objc_missed.back() == cls + "|" + sel) {}
   else if (std::find(objc_missed.begin(), objc_missed.end(), cls + "|" + sel) == objc_missed.end())
     objc_missed.push_back(cls + "|" + sel);
-  stop_reason = "unhandled Objective-C message '" + sel + "' to " + cls + " (receiver " + hex(self) + ", from " + hex(cpu.r[14] & ~1u) + ")";
+  stop_pc = cpu.r[14] & ~1u;
+  stop_class = cls;
+  stop_selector = sel;
+  std::string call_sym = symbol_near(stop_pc);
+  stop_reason = "unhandled Objective-C message '" + sel + "' to " + cls + " (receiver " + hex(self) + ", from " + hex(stop_pc) +
+                (call_sym.empty() ? "" : " in " + call_sym) + ")";
   // Bring-up mode: log the miss and keep going with nil (up to a cap), so one
   // run surfaces the full list of what a game needs instead of stopping at the first.
   if (objc_missed.size() < 64) {
@@ -426,6 +514,8 @@ static std::string objc_stop_text(Core& c, Stop s) {
 uint32_t Core::objc_call(uint32_t self_or_class, const std::string& sel, std::initializer_list<uint32_t> args) {
   Cpu saved = cpu;
   uint32_t sp0 = cpu.r[13];
+  objc_arg_base = 2;
+  objc_stret_dest = 0;
   cpu.r[0] = self_or_class;
   cpu.r[1] = objc_sel_addr(sel);
   // r2, r3 take the first two arguments; the rest go on the stack (AAPCS)
@@ -487,6 +577,7 @@ static std::string g_watch_buf;   // separate buffer for the state-write watch (
 
 void install_objc_hle(Core& core) {
   install_gl_hle(core);
+  install_uikit_hle(core);
   // Routes "Class|selector" keys into the message-dispatch table and plain C
   // function names into the import table.
   struct Fwd {
@@ -639,6 +730,13 @@ void install_objc_hle(Core& core) {
     }
     std::string pname = principal ? nsstring_read(c, principal) : "UIApplication";
     if (!c.ui_app) c.ui_app = c.objc_new_object(pname);
+    // NIB loading is not implemented yet: synthesize the main window that
+    // MainWindow.nib would have created and hand it to the delegate.
+    if (!c.ui_window) {
+      c.ui_window = c.objc_new_object("UIWindow");
+      set_rect(c, c.ui_window, 0, 0, 320, 480);
+      c.mem.write32(c.ui_window + 20, b32(1.0f));
+    }
     uint32_t del = 0;
     if (!dname.empty()) {
       uint32_t dcls = c.objc_class_addr(dname);
@@ -647,6 +745,7 @@ void install_objc_hle(Core& core) {
       del = c.objc_call(del, "init");
       c.log += "\n[dbg] init -> " + std::to_string(del);
       c.ui_delegate = del;
+      if (c.ui_window && c.objc_responds_to(dname, "setWindow:")) c.objc_call(del, "setWindow:", { c.ui_window });
       bool a = c.objc_responds_to(dname, "applicationDidFinishLaunching:");
       bool b = c.objc_responds_to(dname, "application:didFinishLaunchingWithOptions:");
       c.log += "\n[dbg] responds didFinishLaunching(old/new): " + std::to_string(a) + "/" + std::to_string(b);
@@ -670,6 +769,7 @@ void install_objc_hle(Core& core) {
     }
     for (uint32_t frame = 0; frame < c.runloop_frames && !c.exited; frame++) {
       std::vector<uint32_t> timers = c.ns_timers;
+      std::vector<uint32_t> keep;
       for (uint32_t t : timers) {
         uint32_t target = c.mem.read32(t + 8);
         std::string sel = c.mem.cstring(c.mem.read32(t + 12), 120);
@@ -682,8 +782,10 @@ void install_objc_hle(Core& core) {
         }
         c.objc_call(target, sel, { t });
         if (g_watch_log && !g_watch_log->empty()) { c.log += *g_watch_log; g_watch_log->clear(); }
+        if (c.mem.read32(t + 20)) keep.push_back(t);   // repeats flag; one-shot timers are removed
         if (c.exited) break;
       }
+      c.ns_timers = keep;
       if (c.shot_frame >= 0 && (int)c.frames_run == c.shot_frame) {
         if (gl_dump_png(c, c.shot_path.c_str())) c.log += "\n[screenshot] wrote " + c.shot_path + " at frame " + std::to_string(c.frames_run);
         else c.log += "\n[screenshot] FAILED writing " + c.shot_path;
@@ -692,19 +794,41 @@ void install_objc_hle(Core& core) {
           && c.mem.read32(c.sound_flag_addr) == 0) {
         c.mem.write32(c.sound_flag_addr, 1);   // sound engine is up: let the game proceed past loading
         c.log += "\n[dbg] sound flag set at frame " + std::to_string(c.frames_run);
-      }      // synthetic touch: build NSSet{UITouch} and deliver began/ended to the view
-      if (c.touch_frame >= 0 && (int)c.frames_run == c.touch_frame && c.ui_delegate) {
-        uint32_t view = c.objc_call(c.ui_delegate, "glView");
-        if (view) {
+      }      // synthetic touches: build NSSet{UITouch} and deliver began/ended to the view
+      bool do_touch = (c.touch_frame >= 0 && (int)c.frames_run == c.touch_frame);
+      float tpx = c.touch_x, tpy = c.touch_y;
+      for (auto& ev : c.touch_events)
+        if (ev.frame == c.frames_run) { do_touch = true; tpx = ev.x; tpy = ev.y; }
+      if (do_touch && c.last_view_controller) {
+        uint32_t vc = c.last_view_controller;
+        std::string vcls = c.objc_class_name_at(c.mem.read32(vc));
+        if (vcls.empty()) {
+          auto it = c.objc_obj_class.find(vc);
+          if (it != c.objc_obj_class.end()) vcls = it->second;
+        }
+        if (!vcls.empty() && c.objc_responds_to(vcls, "touchesBegan:withEvent:")) {
+          c.touch_x = tpx; c.touch_y = tpy;
           uint32_t tx = c.objc_new_object("UITouch", 12);
-          c.mem.write32(tx + 4, c.float_to_bits(c.touch_x));
-          c.mem.write32(tx + 8, c.float_to_bits(c.touch_y));
+          c.mem.write32(tx + 4, c.float_to_bits(tpx));
+          c.mem.write32(tx + 8, c.float_to_bits(tpy));
           uint32_t ts = c.objc_new_object("NSSet", 8);
           c.mem.write32(ts + 4, tx);
           c.touch_ui_obj = tx; c.touch_set_obj = ts;
-          c.objc_call(view, "touchesBegan:withEvent:", { ts, 0 });
-          if (!c.exited) c.objc_call(view, "touchesEnded:withEvent:", { ts, 0 });
+          uint32_t ev = c.objc_new_object("UIEvent", 8);   // the game reads [event allTouches]
+          c.objc_call(vc, "touchesBegan:withEvent:", { ts, ev });
+          if (!c.exited && c.objc_responds_to(vcls, "touchesMoved:withEvent:"))
+            c.objc_call(vc, "touchesMoved:withEvent:", { ts, ev });
+
           c.log += "\n[dbg] touch injected at frame " + std::to_string(c.frames_run);
+        }
+      }
+      // sample watched outlets (ball, paddle) every 30 frames
+      if ((frame % 30) == 0) {
+        for (auto& kv : c.watch_objs) {
+          uint32_t o = kv.second;
+          float x = f32b(c.mem.read32(o + 4)) + f32b(c.mem.read32(o + 12)) / 2;
+          float y = f32b(c.mem.read32(o + 8)) + f32b(c.mem.read32(o + 16)) / 2;
+          c.watch_tracks[kv.first].push_back({x, y});
         }
       }
     }
@@ -862,8 +986,13 @@ void install_objc_hle(Core& core) {
   F["NSSet|objectEnumerator"] = [](Core& c) { c.ret(c.touch_set_obj); };
   F["NSSet|member:"] = [](Core& c) { c.ret(c.touch_ui_obj); };
   F["UITouch|locationInView:"] = [](Core& c) {
-    c.cpu.r[0] = c.float_to_bits(c.touch_x);   // CGPoint returned in r0/r1
-    c.cpu.r[1] = c.float_to_bits(c.touch_y);
+    if (c.objc_stret_dest) {
+      c.mem.write32(c.objc_stret_dest, c.float_to_bits(c.touch_x));
+      c.mem.write32(c.objc_stret_dest + 4, c.float_to_bits(c.touch_y));
+    } else {
+      c.cpu.r[0] = c.float_to_bits(c.touch_x);
+      c.cpu.r[1] = c.float_to_bits(c.touch_y);
+    }
   };
   F["UITouch|view"] = [](Core& c) { c.ret(c.ui_delegate); };
   F["UITouch|timestamp"] = [](Core& c) { c.ret(0); };
@@ -922,10 +1051,9 @@ void install_objc_hle(Core& core) {
   F["UIImage|imageOrientation"] = [](Core& c) { c.ret(0); };
   F["UIImage|CGImage"] = [](Core& c) { c.ret(c.cpu.r[0]); };
   F["UIImage|size"] = [](Core& c) {
-    if (c.objc_stret_dest) {
-      c.mem.write32(c.objc_stret_dest, c.mem.read32(c.cpu.r[0] + 4));
-      c.mem.write32(c.objc_stret_dest + 4, c.mem.read32(c.cpu.r[0] + 8));
-    }
+    uint32_t w = c.mem.read32(c.cpu.r[0] + 4), h = c.mem.read32(c.cpu.r[0] + 8);
+    if (c.objc_stret_dest) { c.mem.write32(c.objc_stret_dest, w); c.mem.write32(c.objc_stret_dest + 4, h); }
+    else { c.cpu.r[0] = w; c.cpu.r[1] = h; }
   };
   F["UIFont|systemFontOfSize:"] = [](Core& c) { c.ret(c.objc_new_object("UIFont", 8)); };
   F["UIFont|boldSystemFontOfSize:"] = [](Core& c) { c.ret(c.objc_new_object("UIFont", 8)); };
