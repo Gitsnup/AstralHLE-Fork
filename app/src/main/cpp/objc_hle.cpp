@@ -1,0 +1,160 @@
+// AstralHLE core: HLE registrations for Foundation, UIKit, GLES, OpenAL and AudioToolbox.
+#include "core.h"
+#include "objc_internal.h"
+#include "gles.h"
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
+
+namespace astral {
+
+void install_objc_hle(Core& core) {
+  install_gl_hle(core);
+  install_uikit_hle(core);
+  Fwd F{core};
+
+  // ---- objc runtime entry points
+  for (const char* n : {"_objc_msgSend", "_objc_msgSend_stret", "_objc_msgSendSuper", "_objc_msgSendSuper2",
+                        "_objc_msgSendSuper_stret", "_objc_msgSend_fpret"})
+    F[n] = [](Core& c) { c.ret(0); };   // dispatched in Core::dispatch_trap, this is a fallback
+
+  F["_objc_copyStruct"] = [](Core& c) {
+    uint32_t dst = c.arg(0), src = c.arg(1), n = c.arg(2);
+    std::vector<uint8_t> t(n ? n : 1);
+    c.mem.read_bytes(src, t.data(), t.size());
+    c.mem.write_bytes(dst, t.data(), t.size());
+    c.ret(dst);
+  };
+  F["_objc_setProperty"] = [](Core& c) { c.ret(0); };
+  F["_objc_retain"] = [](Core& c) { c.ret(c.arg(0)); };
+  F["_objc_retainAutoreleasedReturnValue"] = [](Core& c) { c.ret(c.arg(0)); };
+  F["_objc_retainAutoreleaseReturnValue"] = [](Core& c) { c.ret(c.arg(0)); };
+  F["_objc_autorelease"] = [](Core& c) { c.ret(c.arg(0)); };
+  F["_objc_autoreleaseReturnValue"] = [](Core& c) { c.ret(c.arg(0)); };
+  F["_objc_release"] = [](Core& c) { c.ret(0); };
+  F["_objc_getClass"] = [](Core& c) { c.ret(c.objc_class_addr(c.mem.cstring(c.arg(0), 128))); };
+  F["_objc_lookUpClass"] = F["_objc_getClass"];
+  F["_objc_msgLookup"] = F["_objc_getClass"];
+  F["_object_getClass"] = [](Core& c) { c.ret(c.mem.read32(c.arg(0))); };
+  F["_class_getSuperclass"] = [](Core& c) {
+    std::string name = c.objc_class_name_at(c.arg(0));
+    auto it = name.empty() ? c.objc_classes.end() : c.objc_classes.find(name);
+    if (it != c.objc_classes.end() && it->second.super_addr) { c.ret(it->second.super_addr); return; }
+    if (!name.empty()) c.ret(c.objc_class_addr("NSObject"));
+  };
+  F["_class_getName"] = [](Core& c) { c.ret(c.alloc_cstr(c.objc_class_name_at(c.arg(0)))); };
+
+  // ---- NSString
+  F["NSString|stringWithUTF8String:"] = [](Core& c) { c.ret(nsstring(c, c.mem.cstring(c.oarg(0), 4096))); };
+  F["NSString|stringWithCString:"] = F["NSString|stringWithUTF8String:"];
+  F["NSString|stringWithString:"] = [](Core& c) { c.ret(nsstring(c, nsstring_read(c, c.oarg(0)))); };
+  F["NSString|stringWithFormat:"] = [](Core& c) {
+    std::string f = nsstring_read(c, c.oarg(0));
+    std::string s = f.empty() ? f : c.format_c(c.mem.read32(c.oarg(0) + 4), c.objc_arg_base + 1, 0, false);
+    c.ret(nsstring(c, s));
+  };
+  F["NSString|init"] = [](Core& c) { c.mem.write32(c.cpu.r[0] + 4, c.alloc_cstr("")); c.ret(c.cpu.r[0]); };
+  F["NSString|initWithString:"] = [](Core& c) { c.mem.write32(c.cpu.r[0] + 4, c.alloc_cstr(nsstring_read(c, c.oarg(0)))); c.ret(c.cpu.r[0]); };
+  F["NSString|initWithUTF8String:"] = [](Core& c) { c.mem.write32(c.cpu.r[0] + 4, c.alloc_cstr(c.mem.cstring(c.oarg(0), 4096))); c.ret(c.cpu.r[0]); };
+  F["NSString|initWithCString:"] = F["NSString|initWithUTF8String:"];
+  F["NSString|initWithFormat:"] = [](Core& c) {
+    uint32_t fmt = c.oarg(0);
+    std::string f = c.mem.cstring(c.mem.read32(fmt + 4), 4096);
+    c.mem.write32(c.cpu.r[0] + 4, c.alloc_cstr(c.format_c(c.mem.read32(fmt + 4), c.objc_arg_base + 1, 0, false)));
+    c.ret(c.cpu.r[0]);
+  };
+  F["NSString|initWithBytesNoCopy:length:encoding:freeWhenDone:"] = [](Core& c) {
+    uint32_t bytes = c.oarg(0), len = c.oarg(1);
+    std::string s = c.mem.cstring(bytes, len ? len : 4096);
+    c.mem.write32(c.cpu.r[0] + 4, c.alloc_cstr(s));
+    c.ret(c.cpu.r[0]);
+  };
+  F["NSString|initWithData:encoding:"] = [](Core& c) {
+    uint32_t data = c.oarg(0);
+    uint32_t len = c.mem.read32(data + 4), p = c.mem.read32(data + 8);
+    c.mem.write32(c.cpu.r[0] + 4, c.alloc_cstr(c.mem.cstring(p, len ? len : 4096)));
+    c.ret(c.cpu.r[0]);
+  };
+  F["NSString|UTF8String"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 4)); };
+  F["NSString|cString"] = F["NSString|UTF8String"];
+  F["NSString|lossyCString"] = F["NSString|UTF8String"];
+  F["NSString|length"] = [](Core& c) { c.ret((uint32_t)nsstring_read(c, c.cpu.r[0]).size()); };
+  F["NSString|intValue"] = [](Core& c) { c.ret((uint32_t)atoi(nsstring_read(c, c.cpu.r[0]).c_str())); };
+  F["NSString|floatValue"] = [](Core& c) { float f = (float)atof(nsstring_read(c, c.cpu.r[0]).c_str()); uint32_t b; memcpy(&b, &f, 4); c.ret(b); };
+  F["NSString|doubleValue"] = [](Core& c) {
+    double d = atof(nsstring_read(c, c.cpu.r[0]).c_str());
+    uint64_t b; memcpy(&b, &d, 8); c.ret64(b);
+  };
+  F["NSString|isEqualToString:"] = [](Core& c) { c.ret((uint32_t)(nsstring_read(c, c.cpu.r[0]) == nsstring_read(c, c.oarg(0)))); };
+  F["NSString|isEqual:"] = [](Core& c) { c.ret((uint32_t)(nsstring_read(c, c.cpu.r[0]) == nsstring_read(c, c.oarg(0)))); };
+  F["NSString|hasPrefix:"] = [](Core& c) { std::string s = nsstring_read(c, c.cpu.r[0]), p = nsstring_read(c, c.oarg(0)); c.ret((uint32_t)(s.size() >= p.size() && s.compare(0, p.size(), p) == 0)); };
+  F["NSString|hasSuffix:"] = [](Core& c) { std::string s = nsstring_read(c, c.cpu.r[0]), p = nsstring_read(c, c.oarg(0)); c.ret((uint32_t)(s.size() >= p.size() && s.compare(s.size() - p.size(), p.size(), p) == 0)); };
+  F["NSString|compare:"] = [](Core& c) { std::string s = nsstring_read(c, c.cpu.r[0]), o = nsstring_read(c, c.oarg(0)); c.ret((uint32_t)(s < o ? -1 : s > o ? 1 : 0)); };
+  F["NSString|caseInsensitiveCompare:"] = [](Core& c) {
+    std::string s = nsstring_read(c, c.cpu.r[0]), o = nsstring_read(c, c.oarg(0));
+    auto low = [](std::string t) { for (auto& ch : t) ch = (char)tolower((unsigned char)ch); return t; };
+    std::string a = low(s), b = low(o);
+    c.ret((uint32_t)(a < b ? -1 : a > b ? 1 : 0));
+  };
+  F["NSString|substringFromIndex:"] = [](Core& c) { std::string s = nsstring_read(c, c.cpu.r[0]); uint32_t i = c.oarg(0); c.ret(nsstring(c, i < s.size() ? s.substr(i) : "")); };
+  F["NSString|substringToIndex:"] = [](Core& c) { std::string s = nsstring_read(c, c.cpu.r[0]); uint32_t i = c.oarg(0); c.ret(nsstring(c, i <= s.size() ? s.substr(0, i) : s)); };
+  F["NSString|substringWithRange:"] = [](Core& c) {
+    std::string s = nsstring_read(c, c.cpu.r[0]);
+    uint32_t loc = c.oarg(0), len = c.oarg(1);
+    c.ret(nsstring(c, loc <= s.size() ? s.substr(loc, len) : ""));
+  };
+  F["NSString|stringByAppendingPathComponent:"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0];
+    std::string a = nsstring_read(c, self), b = nsstring_read(c, c.oarg(0));
+    if (!a.empty() && a.back() != '/') a += '/';
+    c.ret(nsstring(c, a + b));
+  };
+  F["NSString|stringByAppendingPathExtension:"] = [](Core& c) {
+    std::string a = nsstring_read(c, c.cpu.r[0]), b = nsstring_read(c, c.oarg(0));
+    c.ret(nsstring(c, a + "." + b));
+  };
+  F["NSString|stringByAppendingString:"] = [](Core& c) { c.ret(nsstring(c, nsstring_read(c, c.cpu.r[0]) + nsstring_read(c, c.oarg(0)))); };
+
+  // ---- NSData
+  F["NSData|dataWithContentsOfFile:"] = [](Core& c) { c.ret(read_file_as_nsdata(c, nsstring_read(c, c.oarg(0)))); };
+  F["NSData|dataWithContentsOfFile:options:error:"] = F["NSData|dataWithContentsOfFile:"];
+  F["NSData|dataWithBytes:length:"] = [](Core& c) {
+    uint32_t p = c.oarg(0), n = c.oarg(1);
+    std::vector<uint8_t> bytes(n);
+    if (n) c.mem.read_bytes(p, bytes.data(), n);
+    c.ret(nsdata(c, bytes));
+  };
+  F["NSData|bytes"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 8)); };
+  F["NSData|length"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 4)); };
+  F["NSData|data"] = [](Core& c) { c.ret(c.cpu.r[0]); };
+  F["NSData|init"] = [](Core& c) { c.ret(c.cpu.r[0]); };
+
+  // ---- NSBundle
+  F["NSBundle|mainBundle"] = [](Core& c) {
+    uint32_t obj = c.objc_new_object("NSBundle", 8);
+    c.mem.write32(obj + 4, c.alloc_cstr("/var/mobile/Applications/AstralHLE/" + c.app_name + ".app"));
+    c.ret(obj);
+  };
+  F["NSBundle|pathForResource:ofType:"] = [](Core& c) {
+    std::string name = nsstring_read(c, c.oarg(0)), type = nsstring_read(c, c.oarg(1));
+    std::string path = "/var/mobile/Applications/AstralHLE/" + c.app_name + ".app/" + name;
+    if (!type.empty()) path += "." + type;
+    c.ret(nsstring(c, path));
+  };
+  F["NSBundle|pathForResource:ofType:inDirectory:"] = F["NSBundle|pathForResource:ofType:"];
+  F["NSBundle|infoDictionary"] = [](Core& c) { c.ret(0); };
+  F["NSBundle|loadNibNamed:owner:"] = [](Core& c) { c.ret(1); };
+  F["NSBundle|bundleIdentifier"] = [](Core& c) { c.ret(nsstring(c, "com.astralhle." + c.app_name)); };
+
+
+  install_objc_hle_ui(F);
+  install_objc_hle_data(F);
+  install_objc_hle_audio(F);
+  install_objc_hle_runtime(F);
+}
+
+}  // namespace astral

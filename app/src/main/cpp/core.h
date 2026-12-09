@@ -37,8 +37,15 @@ class Core {
   bool exited = false;
   int exit_code = 0;
   std::string stop_reason;
+  uint32_t stop_pc = 0;          // guest address of the last stop (caller of a missing import)
+  std::string stop_import;       // missing C function at that stop
+  std::string stop_class;        // class of an unhandled Objective-C message
+  std::string stop_selector;     // selector of an unhandled Objective-C message
   bool stop_after_hle = false;               // HLE asked the pump to stop (e.g. event loop reached)
   uint32_t ui_app = 0, ui_delegate = 0;      // UIApplication / its delegate singletons
+  uint32_t ui_window = 0;                    // UIWindow created for the delegate (nib stand-in)
+  uint32_t anim_delegate = 0;                // UIView animation delegate / did-stop selector
+  std::string anim_stop_sel;
   uint32_t ns_notif_center = 0, ns_bundle_main = 0, ns_file_mgr = 0;
   uint32_t ns_device = 0, ns_accelerometer = 0;
   std::vector<uint32_t> ns_timers;           // scheduled NSTimer objects
@@ -50,6 +57,20 @@ class Core {
   uint32_t state_watch = 0;                  // guest address logged each 10 frames (game state)
   std::string watch_drain;                   // state-writes drained from the memory watch
   uint32_t touch_set_obj = 0, touch_ui_obj = 0;   // synthetic NSSet/UITouch handed to the guest
+  uint32_t last_view_controller = 0;              // last UIViewController whose -view was built
+
+  // ---- view hierarchy and the UIKit compositor
+  std::unordered_map<uint32_t, std::vector<uint32_t>> view_subviews;
+  std::unordered_map<uint32_t, uint32_t> view_superview;
+  std::vector<uint8_t> ui_fb;                     // RGBA8888, top row first
+  uint32_t ui_fb_w = 320, ui_fb_h = 480;
+  std::vector<std::string> watch_ivars;           // outlet names sampled every 30 frames
+  std::unordered_map<std::string, uint32_t> watch_objs;
+  std::unordered_map<std::string, std::vector<std::pair<float, float>>> watch_tracks;
+  struct TouchEvent { uint32_t frame; float x, y; };
+  std::vector<TouchEvent> touch_events;
+  bool save_ui_png(const std::string& path);
+  uint32_t load_image(const std::string& name);
   uint32_t state_addr = 0;                   // game state variable (per-game); cleared before the run loop
   uint32_t sound_flag_addr = 0;              // sound-engine ready flag (per-game); cleared so loading states run
   bool audio_queue_started = false;          // AudioQueueStart seen; flag written a few frames later
@@ -86,6 +107,8 @@ class Core {
   };
   std::unordered_map<uint32_t, AudioFileInfo> audio_files;
   std::unordered_map<std::string, HleFn> objc_methods;           // "Class|selector" -> HLE implementation
+  std::unordered_map<std::string, std::string> objc_hle_super;   // HLE-only class -> its superclass
+  std::unordered_map<std::string, std::unordered_map<std::string, uint32_t>> objc_ivars;  // class -> ivar name -> offset
   std::vector<std::string> objc_missed;                          // messages we could not handle
   std::vector<std::string> objc_trace;                           // every dispatched message (capped)
   int objc_arg_base = 2;                                         // first method argument slot (2 msgSend, 3 msgSend_stret)
@@ -93,6 +116,8 @@ class Core {
   uint32_t oarg(int i) { return arg(objc_arg_base + i); }
   float oargf(int i);                                            // soft-float: float in an argument slot
   uint32_t objc_class_addr(const std::string& cls);
+  uint32_t objc_superclass(uint32_t cls_addr);
+  uint32_t objc_ivar_offset(const std::string& cls, const std::string& name);
   std::string objc_class_name_at(uint32_t addr);
   uint32_t objc_new_object(const std::string& cls, uint32_t bytes = 16);
   uint32_t objc_sel_addr(const std::string& sel);
@@ -102,6 +127,7 @@ class Core {
   // Host-side message call: runs a method to completion and returns r0 (saves/restores the CPU).
   uint32_t objc_call(uint32_t self_or_class, const std::string& sel, std::initializer_list<uint32_t> args = {});
 
+  std::string symbol_near(uint32_t addr);   // nearest defined function symbol ("name+0xoff")
   bool load_file(const std::string& path);
   void load_objc_classes();
   void log_objc_summary();
@@ -148,8 +174,11 @@ class Core {
   friend void install_gl_hle(Core&);
 };
 
+bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_view);
+
 void install_hle(Core& c);
 void install_objc_hle(Core& c);
+void install_uikit_hle(Core& c);
 void install_gl_hle(Core& c);
 
 }  // namespace astral

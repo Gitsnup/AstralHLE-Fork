@@ -81,6 +81,18 @@ uint32_t Core::data_symbol(const std::string& name, bool& is_data) {
       mem.write32(a + 2100 + ch * 4, lo ? ch - 32 : ch);
     }
   }
+  else if (name == "_CGPointZero") { a = alloc(8); mem.write32(a, 0); mem.write32(a + 4, 0); }
+  else if (name == "_kCFAllocatorDefault") { a = alloc(4); mem.write32(a, 0); }
+  else if (name == "_kCFTypeArrayCallBacks") { a = alloc(64); }
+  else if (name == "_NSLocalizedDescriptionKey") {
+    a = alloc(4);
+    uint32_t s = alloc(16), str = alloc_cstr("NSLocalizedDescriptionKey");
+    mem.write32(s, objc_class_addr("NSString")); mem.write32(s + 4, 0x7c8);
+    mem.write32(s + 8, str); mem.write32(s + 12, 26);
+    mem.write32(a, s);
+  }
+  else if (name.rfind("_kABPerson", 0) == 0) { a = alloc(4); mem.write32(a, 0); }
+  else if (name == "__objc_empty_cache" || name == "__objc_empty_vtable") { a = alloc(16); }
   else if (name == "_environ") { uint32_t arr = alloc(8); a = alloc(4); mem.write32(a, arr); }
   else if (name == "___progname") { a = alloc(4); mem.write32(a, alloc_cstr(app_name)); }
   else if (name == "_NXArgc") { a = alloc(4); mem.write32(a, 1); }
@@ -141,12 +153,26 @@ bool Core::load_file(const std::string& path) {
   bind_all();
   apply_section_relocs();
   load_objc_classes();
-  log_objc_summary();  load_objc_classes();
   log_objc_summary();
   // per-game boot overrides (Touch & Go): force the loading state machine to run
-  if (sound_flag_addr) mem.write32(sound_flag_addr, 0);
+  if (sound_flag_addr && mem.mapped(sound_flag_addr)) mem.write32(sound_flag_addr, 0);
   return true;
-  return true;
+}
+
+std::string Core::symbol_near(uint32_t addr) {
+  addr &= ~1u;
+  uint32_t best = 0; const Sym* bs = nullptr;
+  for (auto& s : info.syms) {
+    if (s.type & 0xe0) continue;                  // stabs and debug entries
+    if ((s.type & 0x0e) != 0x0e) continue;        // N_SECT (local or external)
+    uint32_t v = s.value & ~1u;
+    if (v && v <= addr && v >= best) { best = v; bs = &s; }
+  }
+  if (!bs || addr - best > 0x4000) return std::string();
+  char b[300];
+  if (addr == best) snprintf(b, sizeof b, "%s", bs->name.c_str());
+  else snprintf(b, sizeof b, "%s+0x%x", bs->name.c_str(), addr - best);
+  return b;
 }
 
 void Core::setup_stack() {
@@ -180,7 +206,9 @@ void Core::bind_all() {
   }
   for (auto& r : info.extrels) {
     if (!r.ext || r.length != 2 || r.symnum >= info.syms.size()) continue;
-    uint32_t addr = (info.segs.empty() ? 0 : info.segs[0].vmaddr) + r.addr;
+    uint32_t addr = r.addr;   // classic (pre-dyld_info) relocations hold a VM address
+    if (!mem.mapped(addr) && !info.segs.empty()) addr += info.segs[0].vmaddr;
+    if (!mem.mapped(addr)) continue;
     mem.write32(addr, symbol_addr(info.syms[r.symnum].name) + mem.read32(addr)); nbound++;
   }
   log += "Bound " + std::to_string(nbound) + " imports (" + std::to_string(trap_names_.size() - 1) + " functions).\n";
@@ -222,12 +250,16 @@ bool Core::dispatch_trap() {
   if (name.rfind("_objc_msgSend", 0) == 0) {
     bool stret = name.find("_stret") != std::string::npos;
     bool sup = name.find("Super") != std::string::npos;
+    bool super2 = name.find("Super2") != std::string::npos;
     uint32_t self = 0, sel = 0, start = 0;
     objc_arg_base = stret ? 3 : 2;
+    objc_stret_dest = 0;
     if (stret && sup) { self = mem.read32(cpu.r[1]); sel = cpu.r[2]; objc_stret_dest = cpu.r[0]; start = mem.read32(cpu.r[1] + 4); }
     else if (stret)   { self = cpu.r[1]; sel = cpu.r[2]; objc_stret_dest = cpu.r[0]; }
     else if (sup)     { self = mem.read32(cpu.r[0]); sel = cpu.r[1]; start = mem.read32(cpu.r[0] + 4); }
     else              { self = cpu.r[0]; sel = cpu.r[1]; }
+    // objc_msgSendSuper2 passes the receiver's own class; lookup starts at its superclass.
+    if (super2 && start) start = objc_superclass(start);
     if (getenv("ASTRAL_TRACE") && objc_trace.size() < 3000) objc_trace.push_back("sel:" + mem.cstring(sel, 80));
     int r = objc_send(self, sel, start);
     if (r == 0 || exited) return false;
@@ -241,7 +273,11 @@ bool Core::dispatch_trap() {
   recent_calls.push_back(name); if (recent_calls.size() > 24) recent_calls.erase(recent_calls.begin());
   last_imp = name;
   if (it == fns.end()) {
-    stop_reason = "reached an import that is not implemented yet: " + name + " (called from " + hex(cpu.r[14] & ~1u) + ")";
+    stop_pc = cpu.r[14] & ~1u;
+    stop_import = name;
+    std::string sym = symbol_near(stop_pc);
+    stop_reason = "reached an import that is not implemented yet: " + name + " (called from " + hex(stop_pc) +
+                  (sym.empty() ? "" : " in " + sym) + ")";
     log += "[dbg] fns miss: '" + name + "' fns.size=" + std::to_string(fns.size()) + "\n";
     if (objc_missed.size() < 64 && std::find(objc_missed.begin(), objc_missed.end(), "(import) " + name) == objc_missed.end()) {
       objc_missed.push_back("(import) " + name);
@@ -326,6 +362,7 @@ std::string Core::run_report(const std::string& path, uint64_t max_insns) {
   if (exited) log += "program called exit(" + std::to_string(exit_code) + ")" + (stop_reason.empty() ? "" : " - " + stop_reason);
   else if (!stop_reason.empty() && s == Stop::Trap) log += stop_reason;
   else log += stop_text(*this, s);
+  if (stop_pc == 0) stop_pc = cpu.r[15];
   log += "\nInstructions executed: " + std::to_string(cpu.icount) + ", HLE calls: " + std::to_string(hle_calls) + "\n";  log += "GL draws: " + std::to_string(gl_draws) + ", texImage2D: " + std::to_string(gl_teximgs) + "\n";
   if (stop_reason.rfind("memory read fault", 0) == 0 && last_imp.size()) log += "fault inside import " + last_imp + "\n";
   if (!objc_trace.empty()) {
