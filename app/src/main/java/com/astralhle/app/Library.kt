@@ -38,19 +38,35 @@ object Library {
         save(c, list(c).filter { it.id != g.id })
     }
 
-    /** Extracts the game's Mach-O executable from its IPA so the native core can read it. */
+    /**
+     * Unpacks the game's whole .app folder to the cache, so the native core can read the executable,
+     * the nib files, images and every other resource. Returns the executable inside that folder.
+     */
     fun extractExecutable(c: Context, g: Game): File? {
         return try {
             ZipFile(ipaFile(c, g)).use { zip ->
                 val entries = Collections.list(zip.entries())
-                val plistEntry = entries.firstOrNull { Regex("^Payload/[^/]+\\.app/Info\\.plist$").matches(it.name) } ?: return null
-                val appDir = plistEntry.name.removeSuffix("Info.plist")
+                val plistEntry = entries.firstOrNull { infoRegex.matches(it.name) } ?: return null
+                val appPrefix = plistEntry.name.removeSuffix("Info.plist")   // ends with '/'
                 val info = Plist.parse(zip.getInputStream(plistEntry).readBytes())
-                val exe = info["CFBundleExecutable"] as? String ?: return null
-                val entry = zip.getEntry(appDir + exe) ?: return null
-                val out = File(c.cacheDir, "exec_" + g.id)
-                zip.getInputStream(entry).use { i -> out.outputStream().use { o -> i.copyTo(o) } }
-                out
+                val exeName = info["CFBundleExecutable"] as? String ?: return null
+                val bundleName = appPrefix.trimEnd('/').substringAfterLast('/')
+                if (!bundleName.endsWith(".app", true)) return null
+                // Drop the folder of an earlier run, so the cache holds one unpacked game at most.
+                c.cacheDir.listFiles { f -> f.name.startsWith("app_") }?.forEach { it.deleteRecursively() }
+                val out = File(File(c.cacheDir, "app_" + g.id), bundleName)
+                out.mkdirs()
+                for (e in entries) {
+                    if (!e.name.startsWith(appPrefix) || e.isDirectory) continue
+                    val rel = e.name.removePrefix(appPrefix)
+                    if (rel.isEmpty() || rel.contains("..")) continue
+                    val f = File(out, rel)
+                    f.parentFile?.mkdirs()
+                    zip.getInputStream(e).use { i -> f.outputStream().use { o -> i.copyTo(o) } }
+                }
+                val exe = File(out, exeName)
+                if (!exe.isFile) return null
+                exe
             }
         } catch (e: Exception) { null }
     }
