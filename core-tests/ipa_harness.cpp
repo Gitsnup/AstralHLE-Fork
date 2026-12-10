@@ -168,7 +168,9 @@ int main(int argc, char** argv) {
     std::string base = fs::path(ipa).stem().string();
     extract_dir = (fs::temp_directory_path() / ("astralhle-" + base)).string();
   }
-  fs::path app_dir = fs::path(extract_dir) / fs::path(app_prefix).filename();
+  std::string app_bundle = app_prefix;
+  if (!app_bundle.empty() && app_bundle.back() == '/') app_bundle.pop_back();
+  fs::path app_dir = fs::path(extract_dir) / fs::path(app_bundle).filename();
   std::error_code ec;
   fs::create_directories(app_dir, ec);
   if (ec) { fprintf(stderr, "cannot create %s: %s\n", app_dir.string().c_str(), ec.message().c_str()); return 1; }
