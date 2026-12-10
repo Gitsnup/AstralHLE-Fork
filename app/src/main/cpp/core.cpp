@@ -275,16 +275,19 @@ bool Core::dispatch_trap() {
   if (it == fns.end()) {
     stop_pc = cpu.r[14] & ~1u;
     stop_import = name;
-    std::string sym = symbol_near(stop_pc);
-    stop_reason = "reached an import that is not implemented yet: " + name + " (called from " + hex(stop_pc) +
-                  (sym.empty() ? "" : " in " + sym) + ")";
     log += "[dbg] fns miss: '" + name + "' fns.size=" + std::to_string(fns.size()) + "\n";
-    if (objc_missed.size() < 64 && std::find(objc_missed.begin(), objc_missed.end(), "(import) " + name) == objc_missed.end()) {
-      objc_missed.push_back("(import) " + name);
+    bool known = std::find(objc_missed.begin(), objc_missed.end(), "(import) " + name) != objc_missed.end();
+    bool can_continue = !known && objc_missed.size() < 64;
+    if (can_continue) objc_missed.push_back("(import) " + name);
+    if (force_run || can_continue) {
+      // The call returns 0 (nil/NULL). Force run keeps going with no cap.
       cpu.r[0] = 0;
       cpu.return_from_trap();
       return true;
     }
+    std::string sym = symbol_near(stop_pc);
+    stop_reason = "reached an import that is not implemented yet: " + name + " (called from " + hex(stop_pc) +
+                  (sym.empty() ? "" : " in " + sym) + ")";
     return false;
   }
   it->second(*this);
@@ -364,6 +367,7 @@ std::string Core::run_report(const std::string& path, uint64_t max_insns) {
   else log += stop_text(*this, s);
   if (stop_pc == 0) stop_pc = cpu.r[15];
   log += "\nInstructions executed: " + std::to_string(cpu.icount) + ", HLE calls: " + std::to_string(hle_calls) + "\n";  log += "GL draws: " + std::to_string(gl_draws) + ", texImage2D: " + std::to_string(gl_teximgs) + "\n";
+  log += std::string("Force run: ") + (force_run ? "on (unimplemented calls return nil)" : "off") + "\n";
   if (stop_reason.rfind("memory read fault", 0) == 0 && last_imp.size()) log += "fault inside import " + last_imp + "\n";
   if (!objc_trace.empty()) {
     log += "\nMessage trace (" + std::to_string(objc_trace.size()) + " dispatched, capped):\n";

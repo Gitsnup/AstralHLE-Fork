@@ -198,11 +198,12 @@ class SettingsView(ctx: Context, private val onClose: () -> Unit) : FrameLayout(
 
         header("EMULATION")
         card(listOf(
+            switchRow("Force run", "forceRun", true),
             switchRow("Cheat Engine", "cheat", false),
             switchRow("Network access", "network", false),
             switchRow("Local Game Center sign-in", "localGc", false),
             switchRow("Use analog sticks for tilt controls", "analogTilt", true)) + ramRows())
-        footnote("RAM limit is how much memory the game's heap may use. The original iPhones had 128 to 512 MB. Auto picks a safe value for this phone.")
+        footnote("Force run keeps the game running when a call is not implemented yet. The call returns nil and the report lists it. RAM limit is how much memory the game's heap may use. The original iPhones had 128 to 512 MB. Auto picks a safe value for this phone.")
 
         header("DEVICE")
         card(listOf(

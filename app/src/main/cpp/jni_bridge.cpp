@@ -5,7 +5,7 @@
 // The Java side unpacks the game's whole .app folder and passes the executable inside it. The core
 // then finds the nib files and images next to that file, and maps /<name>.app/... guest paths to it.
 extern "C" JNIEXPORT jstring JNICALL
-Java_com_astralhle_app_AstralCore_run(JNIEnv* env, jclass, jstring execPath, jstring deviceModel, jlong maxInsns, jint ramLimitMb) {
+Java_com_astralhle_app_AstralCore_run(JNIEnv* env, jclass, jstring execPath, jstring deviceModel, jlong maxInsns, jint ramLimitMb, jboolean forceRun) {
   const char* path = env->GetStringUTFChars(execPath, nullptr);
   const char* dev = env->GetStringUTFChars(deviceModel, nullptr);
   std::string report;
@@ -21,6 +21,7 @@ Java_com_astralhle_app_AstralCore_run(JNIEnv* env, jclass, jstring execPath, jst
       if (!name.empty()) core.app_name = name;
     }
     if (ramLimitMb > 0) core.ram_limit_mb = (uint32_t)ramLimitMb;
+    core.force_run = (forceRun == JNI_TRUE);
     report = core.run_report(path, (uint64_t)maxInsns);
   } catch (const std::exception& e) {
     report = std::string("The native core stopped with an error: ") + e.what();

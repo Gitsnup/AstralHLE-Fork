@@ -122,6 +122,7 @@ int main(int argc, char** argv) {
   uint32_t frames = 300;
   std::vector<astral::Core::TouchEvent> touches;
   std::vector<std::string> watch;
+  bool force_run = false;
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--dir" && i + 1 < argc) { extract_dir = argv[++i]; continue; }
@@ -133,9 +134,10 @@ int main(int argc, char** argv) {
     if (a == "--frames" && i + 1 < argc) { frames = (uint32_t)atoi(argv[++i]); continue; }
     if (a == "--screenshot" && i + 1 < argc) { shot_path = argv[++i]; continue; }
     if (a == "--watch-ivar" && i + 1 < argc) { watch.push_back(argv[++i]); continue; }
+    if (a == "--force") { force_run = true; continue; }
     if (a == "-h" || a == "--help") {
       fprintf(stderr, "usage: %s <game.ipa> [max_instructions] [--dir <extract_dir>] [--frames N] "
-                      "[--touch frame,x,y] [--screenshot out.png] [--watch-ivar name]\n", argv[0]);
+                      "[--touch frame,x,y] [--screenshot out.png] [--watch-ivar name] [--force]\n", argv[0]);
       return 1;
     }
     if (ipa.empty()) ipa = a;
@@ -143,7 +145,7 @@ int main(int argc, char** argv) {
   }
   if (ipa.empty()) {
     fprintf(stderr, "usage: %s <game.ipa> [max_instructions] [--dir <extract_dir>] [--frames N] "
-                    "[--touch frame,x,y] [--screenshot out.png] [--watch-ivar name]\n", argv[0]);
+                    "[--touch frame,x,y] [--screenshot out.png] [--watch-ivar name] [--force]\n", argv[0]);
     return 1;
   }
 
@@ -234,6 +236,7 @@ int main(int argc, char** argv) {
   core.game_dir = app_dir.string();
   core.app_name = fs::path(exe_name).stem().string();   // maps /<name>.app/... guest paths
   core.assert_nonfatal = true;                          // bring-up mode: keep going after misses
+  core.force_run = force_run;                           // --force: no stop on unimplemented calls
   core.touch_events = touches;
   core.watch_ivars = watch;
   core.runloop_frames = frames;
@@ -243,7 +246,10 @@ int main(int argc, char** argv) {
   size_t methods = 0;
   for (auto& c : core.objc_classes) methods += c.second.guest_methods.size();
   printf("\n=== Where execution stopped ===\n");
-  if (!core.stop_import.empty() || !core.stop_selector.empty()) {
+  if (core.force_run && core.stop_reason.empty()) {
+    printf("Force run kept the game going. Last missing call at 0x%08x\n", core.stop_pc);
+    if (!core.stop_import.empty()) printf("Last missing C function: %s\n", core.stop_import.c_str());
+  } else if (!core.stop_import.empty() || !core.stop_selector.empty()) {
     printf("Address: 0x%08x\n", core.stop_pc);
     std::string sym = core.symbol_near(core.stop_pc);
     printf("Symbol:  %s\n", sym.empty() ? "(no symbol)" : sym.c_str());

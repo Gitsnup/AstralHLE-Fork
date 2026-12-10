@@ -5,7 +5,7 @@ object AstralCore {
     private var loaded = false
     private var loadError: String? = null
 
-    @JvmStatic external fun run(execPath: String, deviceModel: String, maxInsns: Long, ramLimitMb: Int): String
+    @JvmStatic external fun run(execPath: String, deviceModel: String, maxInsns: Long, ramLimitMb: Int, forceRun: Boolean): String
 
     @Synchronized
     fun ensureLoaded(): Boolean {

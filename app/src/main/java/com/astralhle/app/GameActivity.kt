@@ -201,15 +201,31 @@ class GameActivity : Activity() {
                 text = when {
                     !AstralCore.ensureLoaded() -> "The native core could not be loaded: " + AstralCore.error()
                     exe == null -> "Could not read the game's executable from the IPA."
-                    else -> AstralCore.run(exe.path, Options.deviceIds[Prefs.deviceIndex(this)], 20_000_000L, Ram.limitMb(this))
+                    else -> AstralCore.run(exe.path, Options.deviceIds[Prefs.deviceIndex(this)], 20_000_000L, Ram.limitMb(this), Prefs.forceRun(this))
                 }
                 exe?.delete()
             } catch (t: Throwable) {
                 text = "ERROR while running the core:\n" + t.toString()
             }
+            val draws = Regex("GL draws: (\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val missing = Regex("not implemented yet \\((\\d+)").find(text)?.groupValues?.get(1)?.toIntOrNull() ?: 0
+            val ran = text.contains("Instructions executed:")
+            val status = when {
+                !ran -> "the core did not run the game"
+                draws > 0 && missing > 0 -> "the game draws, and some calls are not implemented yet"
+                draws > 0 -> "the game draws frames"
+                missing > 0 -> "the game runs, but some calls are not implemented yet"
+                else -> "the game runs, but it has not drawn a frame yet"
+            }
+            val next = when {
+                !ran -> "Next step: read the error above and run the game again."
+                missing > 0 -> "Next step: add the calls listed above, then run the game again."
+                draws > 0 -> "Next step: check the picture against the original game."
+                else -> "Next step: send the game's draw calls to OpenGL ES so it can show its first frame."
+            }
             val note = "\nResolution: ${baseW * scale} x ${baseH * scale}, graphics: " + (if (backend == Backend.VULKAN) "Vulkan selected (renderer not written yet, OpenGL ES used)" else "OpenGL ES 2.0") +
-                "\nNext step: Objective-C runtime and Foundation, then UIKit and OpenGL ES, so the game can draw its first frame."
-            val full = "$name\n\nCore report (the game cannot draw yet, rendering is the next step):\n\n$text$note"
+                "\n$next"
+            val full = "$name\n\nCore report ($status):\n\n$text$note"
             try { File(filesDir, "last_report.txt").writeText(full) } catch (e: Exception) { }
             runOnUiThread { report.text = full; fullReport = full; surface.finished = true }
         }.start()

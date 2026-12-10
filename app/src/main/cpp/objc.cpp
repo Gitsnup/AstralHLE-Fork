@@ -204,7 +204,10 @@ bool Core::objc_responds_to(const std::string& cls, const std::string& sel) {
 
 int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   std::string sel = mem.cstring(sel_ptr, 200);
-  if (sel.empty()) { stop_reason = "objc_msgSend with an empty selector"; return 0; }
+  if (sel.empty()) {
+    if (force_run) { cpu.r[0] = 0; return 1; }
+    stop_reason = "objc_msgSend with an empty selector"; return 0;
+  }
   if (!self) {
     if (objc_stret_dest) for (int i = 0; i < 4; i++) mem.write32(objc_stret_dest + i * 4, 0);
     cpu.r[0] = 0;
@@ -218,6 +221,11 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
     if (it != objc_obj_class.end()) cls = it->second;
   }
   if (cls.empty()) {
+    if (force_run) {
+      if (objc_missed.size() < 64) objc_missed.push_back("(receiver " + hex(self) + ")|" + sel);
+      cpu.r[0] = 0;
+      return 1;
+    }
     stop_reason = "objc_msgSend to unknown receiver " + hex(self) + " (selector '" + sel + "')";
     return 0;
   }
@@ -280,9 +288,15 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
     }
     if (sel == "conformsToProtocol:") { cpu.r[0] = 1; return 1; }
   }
-  if (!objc_missed.empty() && objc_missed.back() == cls + "|" + sel) {}
-  else if (std::find(objc_missed.begin(), objc_missed.end(), cls + "|" + sel) == objc_missed.end())
-    objc_missed.push_back(cls + "|" + sel);
+  bool known = std::find(objc_missed.begin(), objc_missed.end(), cls + "|" + sel) != objc_missed.end();
+  if (!known && (!force_run || objc_missed.size() < 64)) objc_missed.push_back(cls + "|" + sel);
+  // Force run: log the miss and keep going with nil, with no cap, so the game
+  // runs even when it uses calls that are not implemented yet.
+  if (force_run) {
+    if (objc_stret_dest) for (int i = 0; i < 4; i++) mem.write32(objc_stret_dest + i * 4, 0);
+    cpu.r[0] = 0;
+    return 1;
+  }
   stop_pc = cpu.r[14] & ~1u;
   stop_class = cls;
   stop_selector = sel;

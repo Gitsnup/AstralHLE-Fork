@@ -31,6 +31,7 @@ class Core {
   bool ram_limit_hit = false;
   std::string last_imp;
   bool assert_nonfatal = false;              // bring-up mode: ___assert_rtn logs and continues
+  bool force_run = false;                    // keep running when a call is not implemented (it returns nil)
                        // import currently executing (for fault reports)
   uint32_t live_bytes_ = 0;
 
