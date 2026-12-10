@@ -4,3 +4,10 @@
 /.idea
 /build
 /app/build
+
+# Headless harness output (screenshots, logs)
+/core-tests/out/
+
+# Test input archives and local dependency builds
+*.ipa
+/local/

@@ -1,6 +1,10 @@
 #include "cpu.h"
 #include <cstdio>
 using namespace astral;
+namespace astral {   // normally defined in core.cpp, which this test does not link
+uint32_t g_watch_addr = 0;
+std::string* g_watch_log = nullptr;
+}
 int main(){
   Memory m; Cpu c; c.mem=&m;
   // ARM: r0 = sum 1..10

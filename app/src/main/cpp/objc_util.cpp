@@ -1,0 +1,218 @@
+// AstralHLE core: NSString/NSData/UIImage/CGContext helpers shared by the ObjC runtime.
+#include "core.h"
+#include "objc_internal.h"
+#include <zlib.h>
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <fstream>
+#include <string>
+#include <vector>
+
+#define STB_IMAGE_IMPLEMENTATION
+#define STBI_ONLY_PNG
+#define STBI_NO_STDIO
+#define STBI_NO_PNG
+#include "stb_image.h"
+
+namespace astral {
+
+std::string hex(uint32_t v) { char b[16]; snprintf(b, sizeof b, "0x%08x", v); return b; }
+float f32b(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
+
+// ---- NSString objects: isa at +0, payload C string pointer at +4
+uint32_t nsstring(Core& c, const std::string& s) {
+  uint32_t obj = c.objc_new_object("NSString", 8);
+  c.mem.write32(obj + 4, c.alloc_cstr(s));
+  return obj;
+}
+std::string nsstring_read(Core& c, uint32_t obj) {
+  if (!obj) return std::string();
+  uint32_t p4 = c.mem.read32(obj + 4), p8 = c.mem.read32(obj + 8);
+  // HLE-created NSString keeps its char* payload at +4; a compiler CF constant
+  // string is {isa, flags(0x7c8), data(+8), length(+12)}.
+  uint32_t p = (p4 < 0x1000 && p8 >= 0x1000) ? p8 : p4;
+  if (!p) return std::string();
+  return c.mem.cstring(p, 8192);
+}
+uint32_t nsdata(Core& c, const std::vector<uint8_t>& bytes) {
+  uint32_t obj = c.objc_new_object("NSData", 12);
+  uint32_t buf = c.guest_alloc((uint32_t)std::max<size_t>(bytes.size(), 1));
+  if (!bytes.empty()) c.mem.write_bytes(buf, bytes.data(), bytes.size());
+  c.mem.write32(obj + 4, (uint32_t)bytes.size());
+  c.mem.write32(obj + 8, buf);
+  return obj;
+}
+
+// Map guest paths to host files when a bundle directory is provided.
+std::string host_path(Core& c, const std::string& gpath) {
+  std::string appdir = "/" + c.app_name + ".app";
+  size_t k = gpath.find(appdir + "/");
+  if (k != std::string::npos && !c.bundle_dir.empty())
+    return c.bundle_dir + "/" + gpath.substr(k + appdir.size() + 1);
+  k = gpath.find("Documents/");
+  if (k != std::string::npos && !c.bundle_dir.empty())
+    return c.bundle_dir + "/../Documents/" + gpath.substr(k + 10);
+  return std::string();
+}
+// Apple CgBI PNG decoder (Xcode-optimized iOS PNGs: raw-deflate IDATs,
+// BGRA premultiplied pixels). Returns true and fills w/h/rgba on success.
+static bool cbi_png_decode(const std::vector<uint8_t>& file, uint32_t& w, uint32_t& h, std::vector<uint8_t>& rgba) {
+  auto be32 = [&](size_t o) -> uint32_t { return o + 4 <= file.size() ? (file[o] << 24) | (file[o+1] << 16) | (file[o+2] << 8) | file[o+3] : 0; };
+  auto type_at = [&](size_t o) -> std::string { if (o + 4 > file.size()) return {}; return std::string((const char*)&file[o], 4); };
+  if (file.size() < 12 || memcmp(file.data(), "\x89PNG\r\n\x1a\n", 8)) return false;
+  size_t off = 8;
+  bool is_cbi = false;
+  uint32_t pw = 0, ph = 0;
+  std::string idat;
+  while (off + 8 <= file.size()) {
+    uint32_t len = be32(off);
+    std::string typ = type_at(off + 4);
+    if (typ == "CgBI") is_cbi = true;
+    else if (typ == "IHDR") { pw = be32(off + 8); ph = be32(off + 12); if (file[off + 16] != 8 || file[off + 17] != 6) return false; }  // 8-bit RGBA only
+    else if (typ == "IDAT") idat.append((const char*)&file[off + 8], len ? len : 0);
+    else if (typ == "IEND") break;
+    off += 12 + len;
+  }
+  if (!is_cbi || !pw || !ph || idat.empty()) { if (getenv("ASTRAL_PNGDBG")) fprintf(stderr, "[png] gate fail cbi=%d pw=%u ph=%u idat=%zu\n", (int)is_cbi, pw, ph, idat.size()); return false; }
+  // raw stream = per-row filter byte + 4 bytes/px (CgBI keeps PNG row filtering)
+  size_t raw_need = (size_t)pw * ph * 4 + ph;
+  std::vector<uint8_t> raw(raw_need);
+  z_stream zs = {};
+  if (inflateInit2(&zs, -15) != Z_OK) return false;
+  zs.next_in = (Bytef*)idat.data();
+  zs.avail_in = (uInt)idat.size();
+  zs.next_out = raw.data();
+  zs.avail_out = (uInt)raw.size();
+  inflate(&zs, Z_FINISH);            // CgBI streams lack the adler32 tail: expect Z_BUF_ERROR with all output produced
+  inflateEnd(&zs);
+  if (zs.total_out != raw.size()) return false;
+  // unfilter
+  size_t stride = (size_t)pw * 4;
+  std::vector<uint8_t> px(stride * ph, 0);
+  const uint8_t* src = raw.data();
+  size_t in_off = 0;
+  for (uint32_t y = 0; y < ph; y++) {
+    if (in_off >= raw.size()) return false;
+    uint8_t ft = src[in_off++];
+    uint8_t* row = &px[y * stride];
+    uint8_t* prev = y ? &px[(y - 1) * stride] : nullptr;
+    if (in_off + stride > raw.size()) return false;
+    memcpy(row, src + in_off, stride); in_off += stride;
+    for (uint32_t i = 0; i < stride; i++) {
+      uint8_t a = i >= 4 ? row[i - 4] : 0, b = prev ? prev[i] : 0, c = (i >= 4 && prev) ? prev[i - 4] : 0;
+      switch (ft) {
+        case 1: row[i] += a; break;
+        case 2: row[i] += b; break;
+        case 3: row[i] += (uint8_t)((a + b) / 2); break;
+        case 4: { int p = a + b - c, pa = abs(p - a), pb = abs(p - b), pc = abs(p - c);
+                  row[i] += (pa <= pb && pa <= pc) ? a : (pb <= pc ? b : c); break; }
+      }
+    }
+  }
+  // BGRA premultiplied -> straight RGBA
+  rgba.resize(stride * ph);
+  for (size_t i = 0; i < stride * ph; i += 4) {
+    uint8_t b = px[i], g = px[i + 1], r = px[i + 2], a = px[i + 3];
+    if (a && a < 255) { r = (uint16_t)r * 255 / a; g = (uint16_t)g * 255 / a; b = (uint16_t)b * 255 / a; }
+    rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = a;
+  }
+  w = pw; h = ph;
+  return true;
+}
+
+bool read_host_file(Core& c, const std::string& path, std::vector<uint8_t>& out) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return false;
+  out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  return true;
+}
+
+uint32_t read_file_as_nsdata(Core& c, const std::string& gpath) {
+  std::vector<uint8_t> bytes;
+  std::string hp = host_path(c, gpath);
+  if (hp.empty()) hp = gpath;   // path may already be a host path
+  if (!read_host_file(c, hp, bytes)) return 0;
+  return nsdata(c, bytes);
+}
+
+// UIImage objects: isa+0, width+4, height+8, RGBA data+12
+uint32_t image_from_file(Core& c, const std::string& gpath) {
+  std::vector<uint8_t> bytes;
+  std::string hp = host_path(c, gpath);
+  if (getenv("ASTRAL_PNGDBG")) { c.out("[png] hp='"); c.out(hp); c.out("'\n"); }
+  if (hp.empty()) hp = gpath;
+  if (!read_host_file(c, hp, bytes)) { if (getenv("ASTRAL_PNGDBG")) { c.out("[png] read failed hp='"); c.out(hp); c.out("'\n"); } return 0; }
+  if (getenv("ASTRAL_PNGDBG")) c.out("[png] bytes=" + std::to_string(bytes.size()) + "\n");
+  uint32_t w = 0, h = 0;
+  std::vector<uint8_t> px;
+  bool have = cbi_png_decode(bytes, w, h, px);   // Xcode CgBI PNGs come first
+  if (!have) {
+    int cw = 0, ch = 0, comp = 0;
+    unsigned char* p = stbi_load_from_memory(bytes.data(), (int)bytes.size(), &cw, &ch, &comp, 4);
+    if (!p) return 0;
+    w = (uint32_t)cw; h = (uint32_t)ch;
+    px.assign(p, p + (size_t)w * h * 4);
+    stbi_image_free(p);
+  }
+  uint32_t obj = c.objc_new_object("UIImage", 16);
+  uint32_t buf = c.guest_alloc(w * h * 4);
+  c.mem.write_bytes(buf, px.data(), (size_t)w * h * 4);
+  c.mem.write32(obj + 4, w);
+  c.mem.write32(obj + 8, (uint32_t)h);
+  c.mem.write32(obj + 12, buf);
+  return obj;
+}
+
+// CGContext objects: isa+0, data+4, width+8, height+12, bytesPerRow+16
+uint32_t cg_context(Core& c, uint32_t data, uint32_t w, uint32_t h, uint32_t bpr) {
+  uint32_t obj = c.objc_new_object("CGContext", 20);
+  if (!data) { data = c.guest_alloc(std::max<uint32_t>(bpr * h, 4)); c.mem.fill(data, 0, bpr * h); }
+  c.mem.write32(obj + 4, data);
+  c.mem.write32(obj + 8, w);
+  c.mem.write32(obj + 12, h);
+  c.mem.write32(obj + 16, bpr);
+  return obj;
+}
+
+// Minimal in-guest array used for NSArray / CFArray: isa+0, count+4, data ptr+8 (capacity 64)
+uint32_t nsarray(Core& c, const std::vector<uint32_t>& items) {
+  uint32_t obj = c.objc_new_object("NSArray", 12);
+  uint32_t cap = std::max<uint32_t>((uint32_t)items.size(), 8);
+  uint32_t buf = c.guest_alloc(cap * 4);
+  for (size_t i = 0; i < items.size(); i++) c.mem.write32(buf + (uint32_t)(i * 4), items[i]);
+  c.mem.write32(obj + 4, (uint32_t)items.size());
+  c.mem.write32(obj + 8, buf);
+  return obj;
+}
+
+// ---- view geometry helpers (HLE-created views keep their frame in the object)
+float fbits(uint32_t b) { float f; memcpy(&f, &b, 4); return f; }
+uint32_t b32(float f) { uint32_t b; memcpy(&b, &f, 4); return b; }
+void set_rect(Core& c, uint32_t obj, float x, float y, float w, float h) {
+  c.mem.write32(obj + 4, b32(x)); c.mem.write32(obj + 8, b32(y));
+  c.mem.write32(obj + 12, b32(w)); c.mem.write32(obj + 16, b32(h));
+}
+void get_rect(Core& c, uint32_t obj, float r[4]) {
+  r[0] = fbits(c.mem.read32(obj + 4)); r[1] = fbits(c.mem.read32(obj + 8));
+  r[2] = fbits(c.mem.read32(obj + 12)); r[3] = fbits(c.mem.read32(obj + 16));
+}
+void write_rect(Core& c, uint32_t dest, float x, float y, float w, float h) {
+  if (!dest) return;
+  c.mem.write32(dest, b32(x)); c.mem.write32(dest + 4, b32(y));
+  c.mem.write32(dest + 8, b32(w)); c.mem.write32(dest + 12, b32(h));
+}
+
+bool read_bundle_file(Core& c, const std::string& path, std::vector<uint8_t>& out) {
+  FILE* f = fopen(host_path(c, path).c_str(), "rb");
+  if (!f) return false;
+  fseek(f, 0, SEEK_END);
+  long n = ftell(f);
+  fseek(f, 0, SEEK_SET);
+  out.resize((size_t)n);
+  if (n > 0 && fread(out.data(), 1, (size_t)n, f) != (size_t)n) { fclose(f); return false; }
+  fclose(f);
+  return true;
+}
+}  // namespace astral
