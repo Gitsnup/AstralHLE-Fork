@@ -202,7 +202,10 @@ void install_uikit_hle(Core& core) {
     // A view controller with a matching nib gets its view and outlets from it.
     if (!cls.empty()) {
       uint32_t nv = 0;
-      if (load_nib(c, c.bundle_dir + "/" + cls + ".nib", self, &nv) && nv) {
+      // The Android app gives only the executable path, so the bundle folder
+      // comes from game_dir there; the host tools also set bundle_dir.
+      std::string nib_dir = c.bundle_dir.empty() ? c.game_dir : c.bundle_dir;
+      if (!nib_dir.empty() && load_nib(c, nib_dir + "/" + cls + ".nib", self, &nv) && nv) {
         c.objc_obj_payload[self] = nv;
         v = nv;
       }
