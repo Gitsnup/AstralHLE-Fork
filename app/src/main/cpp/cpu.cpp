@@ -1,3 +1,5 @@
+#include <cstdlib>
+#include <cstdio>
 #include "cpu.h"
 #include <algorithm>
 #include <cmath>
@@ -35,6 +37,23 @@ bool Cpu::cond_pass(uint32_t c) const {
 }
 
 Stop Cpu::run(uint64_t max) {
+  // ASTRAL_BP=addr[,addr...] prints the registers each time the pc reaches one.
+  static std::vector<uint32_t> bps;
+  static bool bps_init = false;
+  static long bp_hits = 0;
+  if (!bps_init) {
+    bps_init = true;
+    if (const char* e = getenv("ASTRAL_BP")) {
+      std::string s(e);
+      size_t p = 0;
+      while (p < s.size()) {
+        size_t q = s.find(',', p);
+        if (q == std::string::npos) q = s.size();
+        bps.push_back((uint32_t)strtoul(s.substr(p, q - p).c_str(), nullptr, 16));
+        p = q + 1;
+      }
+    }
+  }
   uint64_t end = icount + max;
   while (icount < end) {
     uint32_t pc = r[15];
@@ -43,10 +62,30 @@ Stop Cpu::run(uint64_t max) {
       trap_index = (pc - TRAP_BASE) >> 2;
       return Stop::Trap;
     }
+    {
+      static const char* t = getenv("ASTRAL_PCTRACE");
+      static long tn = 0;
+      if (t && tn < 6000) {
+        uint32_t lo = 0, hi = 0xFFFFFFFFu;
+        if (sscanf(t, "%x,%x", &lo, &hi) == 2 && pc >= lo && pc <= hi) {
+          fprintf(stderr, "PCT %08x r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x ic=%llu\n", pc, r[0], r[1], r[2], r[3], r[14], (unsigned long long)icount);
+          tn++;
+        }
+      }
+    }
+    if (!bps.empty() && bp_hits < 400) {
+      for (uint32_t b : bps)
+        if (pc == b) {
+          fprintf(stderr, "BP %08x lr=%08x r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x sp=%08x ic=%llu\n",
+                  pc, r[14], r[0], r[1], r[2], r[3], r[4], r[13], (unsigned long long)icount);
+          bp_hits++;
+          break;
+        }
+    }
     ring[ringpos++ & 31] = pc | (thumb ? 1u : 0u);
-    Stop s = thumb ? step_thumb() : step_arm();
+    Stop st = thumb ? step_thumb() : step_arm();
     icount++;
-    if (s != Stop::Running) return s;
+    if (st != Stop::Running) return st;
     if (mem->fault) return Stop::Fault;
   }
   return Stop::Limit;
@@ -492,7 +531,25 @@ static inline uint32_t f2u(float f) { uint32_t v; memcpy(&v, &f, 4); return v; }
 static inline double u2d(uint64_t v) { double d; memcpy(&d, &v, 8); return d; }
 static inline uint64_t d2u(double d) { uint64_t v; memcpy(&v, &d, 8); return v; }
 
+// ASTRAL_VFPNAN=1 reports every VFP write that makes a NaN or an infinity,
+// with the instruction address: it names the code that breaks a game's maths.
 Stop Cpu::step_vfp(uint32_t insn, uint32_t pc) {
+  static const bool watch = getenv("ASTRAL_VFPNAN") != nullptr;
+  if (!watch) return step_vfp_impl(insn, pc);
+  uint32_t before[64];
+  memcpy(before, s, sizeof before);
+  Stop st = step_vfp_impl(insn, pc);
+  for (int i = 0; i < 64; i++) {
+    if (s[i] == before[i]) continue;
+    float f = u2f(s[i]);
+    if (std::isnan(f) || std::isinf(f))
+      fprintf(stderr, "VFPNAN pc=0x%08x insn=0x%08x s%d=%08x(%g) was=%08x(%g) lr=0x%08x\n",
+              pc, insn, i, s[i], (double)f, before[i], (double)u2f(before[i]), r[14]);
+  }
+  return st;
+}
+
+Stop Cpu::step_vfp_impl(uint32_t insn, uint32_t pc) {
   const bool dbl = ((insn >> 8) & 15) == 11;
   auto getD = [&](unsigned n) -> uint64_t { return (uint64_t)s[n * 2] | ((uint64_t)s[n * 2 + 1] << 32); };
   auto setD = [&](unsigned n, uint64_t v) { s[n * 2] = (uint32_t)v; s[n * 2 + 1] = (uint32_t)(v >> 32); };
@@ -554,30 +611,34 @@ Stop Cpu::step_vfp(uint32_t insn, uint32_t pc) {
       s[sd] = f2u(res);
     }
   };
+  // VCVT between floating-point and integer. The word shares bits 23..20 with
+  // VDIV (0x8) and VCVT fixed (0xB), so it must be matched on its full pattern
+  // before the opc1 switch: 1011 = int -> float, 1100 = float -> u32,
+  // 1101 = float -> s32. Dest is bits 15..12 doubled (no D bit here).
+  const uint32_t vcvt_kind = insn & 0x0FFF0E10;
+  if (vcvt_kind == 0x0EB80A00 || vcvt_kind == 0x0EF80A00) {   // int -> float (bit7: 0 = u32, 1 = s32)
+    const bool sgn = insn & (1 << 7), dflag = vcvt_kind == 0x0EF80A00;
+    if (dbl) setD(dflag ? 16 + vd : vd, d2u(sgn ? (double)(int32_t)s[sm] : (double)s[sm]));
+    else s[(vd << 1) | dflag] = f2u(sgn ? (float)(int32_t)s[sm] : (float)s[sm]);
+    return Stop::Running;
+  }
+  if (vcvt_kind == 0x0EBC0A00 || vcvt_kind == 0x0EFC0A00 ||   // float -> u32
+      vcvt_kind == 0x0EBD0A00 || vcvt_kind == 0x0EFD0A00) {   // float -> s32
+    const bool sgn = vcvt_kind == 0x0EBD0A00 || vcvt_kind == 0x0EFD0A00;
+    const bool dflag = vcvt_kind == 0x0EFC0A00 || vcvt_kind == 0x0EFD0A00;
+    const bool trunc = insn & (1 << 7);                       // 1 = to zero, 0 = to nearest
+    const double x = dbl ? u2d(getD(dm)) : (double)u2f(s[sm]);
+    const double r = trunc ? std::trunc(x) : std::nearbyint(x);
+    s[(vd << 1) | dflag] = sgn ? (uint32_t)(int32_t)r : (uint32_t)r;
+    return Stop::Running;
+  }
   switch (opc1) {
     case 0x0: binop(opbits ? 6 : 5); return Stop::Running;     // VMLA / VMLS
     case 0x1: binop(opbits ? 7 : 8); return Stop::Running;     // VNMLS(0) / VNMLA(1)
     case 0x2: binop(opbits ? 3 : 2); return Stop::Running;     // VMUL / VNMUL
     case 0x3: binop(opbits ? 1 : 0); return Stop::Running;     // VADD / VSUB
     case 0x8: binop(4); return Stop::Running;                  // VDIV
-    case 0xB: {
-      // VCVT fixed-point <-> float: op=0, opc2=0b1011, opc3 bit0 selects op, sz in bit 7...
-      // Encoding: cond 1110 op 1 1 sz 1101 Vd 1011 N:0 M:0 Vm  (op bit 20; sz bit 6? no: sz bit 6 here is (insn>>6)&1)
-      // Here we enter with opc1==0xB, opc2 = vn == 11. opc3 distinguishes operation.
-      unsigned prec = (insn >> 8) & 0xF;             // sz + opc1 bits (17,16,7)
-      bool to_float = insn & (1 << 20);              // op: 0 = to fixed, 1 = to float... ARM: op bit 20
-      unsigned frac = ((insn >> 16) & 7) | (((insn >> 21) & 3) << 3) | (((insn >> 7) & 1) << 5);
-      (void)prec;
-      double scale = (double)(1ull << frac);
-      if (insn & (1 << 17)) {                        // fixed -> float (s32)
-        if (dbl) setD(dd, d2u((double)(int32_t)s[sm] / scale));
-        else s[sd] = f2u((float)((int32_t)s[sm] / scale));
-      } else {                                       // float -> fixed (s32, round towards zero)
-        if (dbl) { double v = std::trunc(u2d(getD(dm)) * scale); setD(dd, d2u(v)); }
-        else { float v = std::trunc(u2f(s[sm]) * (float)scale); s[sd] = f2u(v); }
-      }
-      return Stop::Running;
-    }
+    case 0xB: break;                                           // VMOV/VABS/VSQRT/VCMP/VCVT: opc2 decides below
     default: undef_note = "unsupported VFP data-processing instruction"; return Stop::Undefined;
   }
   unsigned opc2 = vn, opc3 = (insn >> 6) & 3;

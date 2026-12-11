@@ -11,3 +11,10 @@
 # Test input archives and local dependency builds
 *.ipa
 /local/
+
+# Build objects
+*.o
+
+# Signing keys
+*.jks
+*.keystore

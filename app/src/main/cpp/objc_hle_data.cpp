@@ -202,6 +202,20 @@ void install_objc_hle_data(Fwd& F) {
     if (n < 64) { c.mem.write32(buf + n * 4, c.arg(1)); c.mem.write32(self + 4, n + 1); }
     c.ret(0);
   };
+  F["_CFArrayRemoveValueAtIndex"] = [](Core& c) {
+    uint32_t self = c.arg(0), idx = c.arg(1), n = c.mem.read32(self + 4), buf = c.mem.read32(self + 8);
+    if (idx < n) {
+      for (uint32_t i = idx; i + 1 < n; i++) c.mem.write32(buf + i * 4, c.mem.read32(buf + (i + 1) * 4));
+      c.mem.write32(self + 4, n - 1);
+    }
+    c.ret(0);
+  };
+  F["_CFArrayRemoveAllValues"] = [](Core& c) { c.mem.write32(c.arg(0) + 4, 0); c.ret(0); };
+  F["_CFArraySetValueAtIndex"] = [](Core& c) {
+    uint32_t self = c.arg(0), idx = c.arg(1), buf = c.mem.read32(self + 8);
+    if (idx < c.mem.read32(self + 4)) c.mem.write32(buf + idx * 4, c.arg(2));
+    c.ret(0);
+  };
   F["_CFArrayCreateMutable"] = [](Core& c) { c.ret(nsarray(c, {})); };
 
   // ---- CoreGraphics / UIKit drawing
@@ -209,11 +223,6 @@ void install_objc_hle_data(Fwd& F) {
   F["_UIGraphicsPopContext"] = [](Core& c) { c.ret(0); };
   F["_CGColorSpaceCreateDeviceRGB"] = [](Core& c) { c.ret(c.objc_new_object("CGColorSpace", 8)); };
   F["_CGColorSpaceRelease"] = [](Core& c) { c.ret(0); };
-  F["_CGBitmapContextCreate"] = [](Core& c) {
-    uint32_t data = c.arg(0), w = c.arg(1), h = c.arg(2), bpc = c.arg(3), bpr = c.arg(4);
-    if (!bpr) bpr = w * 4;
-    c.ret(cg_context(c, data, w, h, bpr));
-  };
   F["_CGImageGetAlphaInfo"] = [](Core& c) { c.ret(1); };   // kCGImageAlphaPremultipliedLast
   F["_CGImageGetColorSpace"] = [](Core& c) { c.ret(c.objc_new_object("CGColorSpace", 8)); };
   F["_CGImageGetBytesPerRow"] = [](Core& c) { c.ret(c.mem.read32(c.arg(0) + 4) * 4); };
@@ -234,18 +243,19 @@ void install_objc_hle_data(Fwd& F) {
   F["_CGContextSetGrayFillColor"] = [](Core& c) { c.ret(0); };
   F["_CGColorSpaceCreateDeviceGray"] = [](Core& c) { c.ret(c.objc_new_object("CGColorSpace", 8)); };
   F["_CGBitmapContextCreate"] = [](Core& c) {
-    uint32_t w = c.arg(1), h = c.arg(2), bpr = c.arg(5);
+    // data, width, height, bitsPerComponent, bytesPerRow, colorSpace, bitmapInfo
+    // Use the caller's buffer when it passes one: the guest later uploads that
+    // same buffer to GL, so drawing into a private one leaves the texture blank.
+    uint32_t w = c.arg(1), h = c.arg(2), bpr = c.arg(4), data = c.arg(0);
     uint32_t o = c.objc_new_object("CGContext", 20);
-    uint32_t buf = c.guest_alloc(bpr * h);
+    uint32_t buf = data ? data : c.guest_alloc(bpr * h);
     c.mem.write32(o + 4, buf); c.mem.write32(o + 8, w); c.mem.write32(o + 12, h); c.mem.write32(o + 16, bpr);
     c.ret(o);
   };
   F["_CGContextDrawImage"] = [](Core& c) {
     uint32_t ctx = c.arg(0);
-    // CGRect dest passed by value: soft-float ABI keeps the words in consecutive slots.
-    uint32_t dx = c.arg(2), dy = c.arg(3);
-    (void)dx; (void)dy;
-    uint32_t img = c.arg(4);
+    // This ABI passes the CGRect words around r3/sp+0 and the image pointer at sp+4.
+    uint32_t img = c.arg(5);
     if (!img) { c.ret(0); return; }
     uint32_t data = c.mem.read32(ctx + 4), bpr = c.mem.read32(ctx + 16);
     if (!data || !bpr) { c.ret(0); return; }

@@ -33,7 +33,26 @@ jobs:
         with:
           gradle-version: '8.7'
 
-      - name: Build APKs (debug-signed so it installs without a release keystore)
+      - name: Prepare signing keystore
+        env:
+          KEYSTORE_BASE64: ${{ secrets.ASTRAL_KEYSTORE_BASE64 }}
+          KEY_ALIAS: ${{ secrets.ASTRAL_KEY_ALIAS }}
+          KEYSTORE_PASSWORD: ${{ secrets.ASTRAL_KEYSTORE_PASSWORD }}
+          KEY_PASSWORD: ${{ secrets.ASTRAL_KEY_PASSWORD }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "No ASTRAL_KEYSTORE_BASE64 secret. These APKs use the runner's own debug key."
+            exit 0
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | base64 -d > "$RUNNER_TEMP/astral.jks"
+          {
+            echo "ASTRAL_KEYSTORE=$RUNNER_TEMP/astral.jks"
+            echo "ASTRAL_KEY_ALIAS=$KEY_ALIAS"
+            echo "ASTRAL_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
+            echo "ASTRAL_KEY_PASSWORD=$KEY_PASSWORD"
+          } >> "$GITHUB_ENV"
+
+      - name: Build APKs (signed with the shared keystore)
         run: |
           gradle :app:assembleDebug --stacktrace
           gradle :app:assembleRelease --stacktrace || true

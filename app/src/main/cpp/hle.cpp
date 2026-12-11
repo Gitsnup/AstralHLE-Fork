@@ -218,13 +218,107 @@ void install_hle(Core& core) {
   F["_exit"] = [](Core& c) { c.request_exit((int)c.arg(0), "exit() was called"); };
   F["__exit"] = F["_exit"];
   F["___stack_chk_fail"] = [](Core& c) { c.request_exit(134, "stack protector check failed"); };
-  F["___assert_rtn"] = [](Core& c) { std::string m = c.mem.cstring(c.arg(1), 200) + ": " + c.mem.cstring(c.arg(3), 200); c.out("[game] assert: " + m + "\n"); if (m.find("IsValid") != std::string::npos || m.find("b2") != std::string::npos) c.ret(0); else c.request_exit(134, "assertion failed: " + m); };
+  F["___assert_rtn"] = [](Core& c) {
+    std::string m = c.mem.cstring(c.arg(1), 200) + ": " + c.mem.cstring(c.arg(3), 200);
+    c.out("assert: " + m + "\n");
+    // A failing assert in a game loop repeats forever. Stop after a few repeats so the
+    // report shows the real message instead of spinning.
+    if (m == c.last_assert) c.assert_repeats++;
+    else { c.last_assert = m; c.assert_repeats = 0; }
+    if (c.assert_repeats > 8 && !c.force_run) { c.request_exit(134, "assertion repeats: " + m); return; }
+    if (c.assert_nonfatal || m.find("IsValid") != std::string::npos) c.ret(0);
+    else c.request_exit(134, "assertion failed: " + m);
+  };
   F["b2_assert_nonfatal"] = [](Core& c) { c.ret(0); };
   F["___assert_rtn_LOG"] = [](Core& c) { std::string m = c.mem.cstring(c.arg(1), 120) + " | file " + c.mem.cstring(c.arg(0), 120) + " line " + std::to_string(c.arg(2)); c.out("[game] assert: " + m + "\n"); c.request_exit(134, "assertion failed: " + m); };
   F["___cxa_pure_virtual"] = [](Core& c) { c.request_exit(134, "pure virtual function called"); };
   F["___cxa_guard_acquire"] = [](Core& c) { c.ret(c.mem.read8(c.arg(0)) == 0 ? 1 : 0); };
   F["___cxa_guard_release"] = [](Core& c) { c.mem.write8(c.arg(0), 1); };
   F["___cxa_guard_abort"] = [](Core& c) { (void)c; };
+  // libstdc++ std::map / std::set: the guest keeps its own red-black tree in RAM,
+  // so this runs the real algorithm on guest nodes (color 0, parent 4, left 8, right 12).
+  F["__ZSt29_Rb_tree_insert_and_rebalancebPSt18_Rb_tree_node_baseS0_RS_"] = [](Core& c) {
+    auto& m = c.mem;
+    const uint32_t insert_left = c.arg(0), x0 = c.arg(1), p = c.arg(2), hdr = c.arg(3);
+    auto rd = [&](uint32_t a) { return m.read32(a); };
+    auto wr = [&](uint32_t a, uint32_t v) { m.write32(a, v); };
+    wr(x0 + 4, p); wr(x0 + 8, 0); wr(x0 + 12, 0);
+    if (insert_left) {
+      wr(p + 8, x0);
+      if (p == hdr) { wr(hdr, x0); wr(hdr + 12, x0); }
+      else if (p == rd(hdr + 8)) wr(hdr + 8, x0);
+    } else {
+      wr(p + 12, x0);
+      if (p == rd(hdr + 12)) wr(hdr + 12, x0);
+    }
+    auto rotate_left = [&](uint32_t x) {
+      uint32_t y = rd(x + 12), yl = rd(y + 8), xp = rd(x + 4);
+      wr(x + 12, yl); if (yl) wr(yl + 4, x);
+      wr(y + 4, xp);
+      if (x == rd(hdr)) wr(hdr, y);
+      else if (x == rd(xp + 8)) wr(xp + 8, y);
+      else wr(xp + 12, y);
+      wr(y + 8, x); wr(x + 4, y);
+    };
+    auto rotate_right = [&](uint32_t x) {
+      uint32_t y = rd(x + 8), yr = rd(y + 12), xp = rd(x + 4);
+      wr(x + 8, yr); if (yr) wr(yr + 4, x);
+      wr(y + 4, xp);
+      if (x == rd(hdr)) wr(hdr, y);
+      else if (x == rd(xp + 12)) wr(xp + 12, y);
+      else wr(xp + 8, y);
+      wr(y + 12, x); wr(x + 4, y);
+    };
+    uint32_t x = x0;
+    while (x != rd(hdr) && rd(rd(x + 4)) == 0) {
+      const uint32_t xp = rd(x + 4), xpp = rd(xp + 4);
+      if (xp == rd(xpp + 8)) {
+        const uint32_t y = rd(xpp + 12);
+        if (y && rd(y) == 0) { wr(xp, 1); wr(y, 1); wr(xpp, 0); x = xpp; }
+        else {
+          if (x == rd(xp + 12)) { x = xp; rotate_left(x); }
+          wr(rd(x + 4), 1); wr(xpp, 0); rotate_right(xpp);
+        }
+      } else {
+        const uint32_t y = rd(xpp + 8);
+        if (y && rd(y) == 0) { wr(xp, 1); wr(y, 1); wr(xpp, 0); x = xpp; }
+        else {
+          if (x == rd(xp + 8)) { x = xp; rotate_right(x); }
+          wr(rd(x + 4), 1); wr(xpp, 0); rotate_left(xpp);
+        }
+      }
+    }
+    wr(rd(hdr), 1);
+    c.ret(0);
+  };
+  // std::map iterator steps: the next/previous node in key order (header marks the end).
+  F["__ZSt18_Rb_tree_incrementPSt18_Rb_tree_node_base"] = [](Core& c) {
+    auto& m = c.mem;
+    uint32_t x = c.arg(0);
+    if (m.read32(x + 12)) {
+      x = m.read32(x + 12);
+      while (m.read32(x + 8)) x = m.read32(x + 8);
+    } else {
+      uint32_t y = m.read32(x + 4);
+      while (x == m.read32(y + 12)) { x = y; y = m.read32(y + 4); }
+      if (m.read32(x + 12) != y) x = y;
+    }
+    c.ret(x);
+  };
+  F["__ZSt18_Rb_tree_decrementPSt18_Rb_tree_node_base"] = [](Core& c) {
+    auto& m = c.mem;
+    uint32_t x = c.arg(0);
+    if (m.read32(x + 8)) {
+      uint32_t y = m.read32(x + 8);
+      while (m.read32(y + 12)) y = m.read32(y + 12);
+      x = y;
+    } else {
+      uint32_t y = m.read32(x + 4);
+      while (x == m.read32(y + 8)) { x = y; y = m.read32(y + 4); }
+      x = y;
+    }
+    c.ret(x);
+  };
   F["_getenv"] = [](Core& c) { c.ret(0); };
   F["_setenv"] = [](Core& c) { c.ret(0); };
   F["_abs"] = [](Core& c) { int v = (int)c.arg(0); c.ret((uint32_t)(v < 0 ? -v : v)); };

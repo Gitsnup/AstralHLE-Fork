@@ -205,10 +205,42 @@ void add_subview(Core& c, uint32_t parent, uint32_t child) {
   c.view_superview[child] = parent;
 }
 
+// Reads one string value from an XML or a binary (bplist00) plist file.
+bool read_plist_string_impl(const std::string& path, const std::string& key, std::string& out) {
+  std::ifstream in(path, std::ios::binary);
+  if (!in) return false;
+  std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+  if (bytes.size() > 8 && memcmp(bytes.data(), "bplist00", 8) == 0) {
+    BPlist bp(bytes);
+    PV root;
+    if (!bp.parse(root) || root.kind != PV::Dict) return false;
+    const PV* v = root.get(key);
+    if (!v || v->kind != PV::Str) return false;
+    out = v->s;
+    return true;
+  }
+  std::string text(bytes.begin(), bytes.end());
+  size_t k = text.find("<key>" + key + "</key>");
+  if (k == std::string::npos) return false;
+  size_t s = text.find("<string>", k);
+  if (s == std::string::npos) return false;
+  s += 8;
+  size_t e = text.find("</string>", s);
+  if (e == std::string::npos) return false;
+  out = text.substr(s, e - s);
+  return true;
+}
+
 }  // namespace
 
-bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_view) {
+bool read_plist_string(const std::string& path, const std::string& key, std::string& out) {
+  return read_plist_string_impl(path, key, out);
+}
+
+bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_view,
+              const std::string& owner_class, uint32_t* out_window) {
   if (out_view) *out_view = 0;
+  if (out_window) *out_window = 0;
   std::ifstream in(path, std::ios::binary);
   if (!in) { c.log += "\n[nib] cannot open " + path; return false; }
   std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -293,6 +325,9 @@ bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_vi
         cls == "UIRuntimeConnection" || cls == "UIViewTemplate")
       return 0;
 
+    // The main nib holds the delegate itself. Give back the object the caller
+    // already made, so the window/view/viewController outlets land on it.
+    if (owner && !owner_class.empty() && cls == owner_class) { inst[idx] = owner; return owner; }
     uint32_t obj = c.objc_new_object(cls);
     inst[idx] = obj;
     float bx = 0, by = 0, bw = 0, bh = 0, cx = 0, cy = 0;
@@ -344,6 +379,7 @@ bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_vi
         if (it != c.objc_obj_class.end()) cls = it->second;
       }
       if (!view && (cls == "UIView" || cls == "UIWindow" || cls == "UIImageView" || cls == "UILabel")) view = o;
+      if (out_window && !*out_window && cls == "UIWindow") *out_window = o;
     }
   }
   if (out_view) *out_view = view;

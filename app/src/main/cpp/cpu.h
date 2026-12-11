@@ -32,6 +32,7 @@ struct Cpu {
   Stop step_arm();
   Stop step_thumb();
   Stop step_vfp(uint32_t insn, uint32_t pc);
+  Stop step_vfp_impl(uint32_t insn, uint32_t pc);
   bool cond_pass(uint32_t c) const;
   void set_nz(uint32_t v) { N = v >> 31; Z = (v == 0); }
 };

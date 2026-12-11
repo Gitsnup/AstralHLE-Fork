@@ -177,6 +177,7 @@ void install_objc_hle_audio(Fwd& F) {
   };
   F["_AudioQueueEnqueueBuffer"] = [](Core& c) { c.ret(0); };
   F["_AudioQueueFreeBuffer"] = [](Core& c) { c.ret(0); };
+  F["_AudioQueuePrime"] = [](Core& c) { c.ret(0); };
   F["_AudioQueueStart"] = [](Core& c) {
     c.ret(0);
     // the sound engine starts right after the loading states finish; signal it

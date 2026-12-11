@@ -3,6 +3,12 @@ plugins {
     id 'org.jetbrains.kotlin.android'
 }
 
+// Every build uses the same key, so an update installs over the old app.
+// CI passes the key in the ASTRAL_* environment variables; a local build can use
+// the same names as gradle properties (for example -PastralKeystore=/path/app.jks).
+def keystoreFile = System.getenv("ASTRAL_KEYSTORE") ?: project.findProperty("astralKeystore")
+def hasKeystore = keystoreFile && file(keystoreFile).exists()
+
 android {
     namespace 'com.astralhle.app'
     compileSdk 34
@@ -21,6 +27,27 @@ android {
     }
 
     buildFeatures { buildConfig true }
+
+    signingConfigs {
+        release {
+            if (hasKeystore) {
+                storeFile file(keystoreFile)
+                storePassword System.getenv("ASTRAL_KEYSTORE_PASSWORD") ?: project.findProperty("astralKeystorePassword")
+                keyAlias System.getenv("ASTRAL_KEY_ALIAS") ?: project.findProperty("astralKeyAlias")
+                keyPassword System.getenv("ASTRAL_KEY_PASSWORD") ?: project.findProperty("astralKeyPassword")
+            }
+        }
+    }
+
+    buildTypes {
+        debug {
+            if (hasKeystore) signingConfig signingConfigs.release
+        }
+        release {
+            // Without a key, sign with the debug key so the APK still installs.
+            signingConfig(hasKeystore ? signingConfigs.release : signingConfigs.debug)
+        }
+    }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8

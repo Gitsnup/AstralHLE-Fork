@@ -25,12 +25,17 @@ class Core {
   std::string log;
   std::string device_model = "iPhone1,2";   // reported by sysctl hw.machine
   std::string bundle_dir;                   // host folder with the extracted .app (optional)
+  std::string main_nib;                     // NSMainNibFile from Info.plist (the first screen)
   std::string app_name = "game";
   std::string game_dir;                      // directory containing the Mach-O (the .app bundle)
   uint32_t ram_limit_mb = 256;              // cap for the game's heap (malloc returns NULL beyond it)
   bool ram_limit_hit = false;
   std::string last_imp;
   bool assert_nonfatal = false;              // bring-up mode: ___assert_rtn logs and continues
+  std::string last_assert;                   // last assertion text (repeats stop the game)
+  int assert_repeats = 0;
+  uint64_t insn_budget = 0;                  // instruction budget for the whole run (0 = none)
+  bool force_run = false;                    // keep running when a call is not implemented (it returns nil)
                        // import currently executing (for fault reports)
   uint32_t live_bytes_ = 0;
 
@@ -54,6 +59,7 @@ class Core {
   int shot_frame = -1;                       // event-loop frame number to screenshot
   std::string shot_path;                     // PNG path for that frame
   uint64_t gl_draws = 0, gl_teximgs = 0;     // renderer diagnostics
+  uint64_t ui_frames = 0;                    // pictures composed by the UIKit compositor
   uint32_t state_watch = 0;                  // guest address logged each 10 frames (game state)
   std::string watch_drain;                   // state-writes drained from the memory watch
   uint32_t touch_set_obj = 0, touch_ui_obj = 0;   // synthetic NSSet/UITouch handed to the guest
@@ -135,8 +141,25 @@ class Core {
   // Loads, runs for up to max_insns guest instructions and returns a human readable report.
   std::string run_report(const std::string& path, uint64_t max_insns);
 
+  // ---- live session (the Android app): boot the game, then advance one
+  // timer frame at a time and copy the composed picture out.
+  bool session_mode = false;          // UIApplicationMain returns after launch
+  bool session_ready = false;         // launch finished and timers are armed
+  bool start_session(const std::string& path, uint64_t max_insns);
+  bool step_frame();                  // run one frame, then compose ui_fb
+  bool run_frame();                   // one event-loop frame (timers, touches)
+  void render_ui();                   // compose the view tree into ui_fb
+  void post_touch(float x, float y);  // deliver one tap on the next frame
+  std::string session_report();
+
   // ---- helpers for HLE functions
   uint32_t arg(int i) { return i < 4 ? cpu.r[i] : mem.read32(cpu.r[13] + 4 * (i - 4)); }
+  // End of a nested run: never past the budget of the whole run.
+  uint64_t budget_limit(uint64_t extra) const {
+    uint64_t lim = cpu.icount + extra;
+    if (insn_budget && lim > insn_budget) lim = insn_budget;
+    return lim;
+  }
   void ret(uint32_t v) { cpu.r[0] = v; }
   void ret64(uint64_t v) { cpu.r[0] = (uint32_t)v; cpu.r[1] = (uint32_t)(v >> 32); }
   uint32_t guest_alloc(uint32_t size);
@@ -144,6 +167,7 @@ class Core {
   uint32_t guest_size(uint32_t p) { return p ? mem.read32(p - 8) : 0; }
   uint32_t alloc_cstr(const std::string& s);
   uint32_t call_guest(uint32_t addr, std::initializer_list<uint32_t> args);
+  void layout_guest_views();   // sends -layoutSubviews to the views that define it
   void request_exit(int code, const std::string& why) { exited = true; exit_code = code; if (stop_reason.empty()) stop_reason = why; }
   std::string format_c(uint32_t fmt, int first_slot, uint32_t va_list_ptr, bool use_va);
   void out(const std::string& s);   // game output (printf/puts/NSLog)
@@ -174,7 +198,13 @@ class Core {
   friend void install_gl_hle(Core&);
 };
 
-bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_view);
+// Reads one string value from an XML or binary Info.plist.
+bool read_plist_string(const std::string& path, const std::string& key, std::string& out);
+
+// Loads a keyed-archive nib. When owner_class is given, the nib's object of that
+// class is the passed owner (so outlet connections land on it) instead of a new object.
+bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_view,
+              const std::string& owner_class = std::string(), uint32_t* out_window = nullptr);
 
 void install_hle(Core& c);
 void install_objc_hle(Core& c);

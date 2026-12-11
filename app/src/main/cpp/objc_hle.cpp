@@ -147,7 +147,17 @@ void install_objc_hle(Core& core) {
   };
   F["NSBundle|pathForResource:ofType:inDirectory:"] = F["NSBundle|pathForResource:ofType:"];
   F["NSBundle|infoDictionary"] = [](Core& c) { c.ret(0); };
-  F["NSBundle|loadNibNamed:owner:"] = [](Core& c) { c.ret(1); };
+  // -loadNibNamed:owner: builds the nib next to the executable and connects its outlets.
+  F["NSBundle|loadNibNamed:owner:"] = [](Core& c) {
+    std::string name = nsstring_read(c, c.oarg(0));
+    uint32_t owner = c.oarg(1);
+    std::string dir = c.bundle_dir.empty() ? c.game_dir : c.bundle_dir;
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".nib") == 0) name.resize(name.size() - 4);
+    uint32_t view = 0;
+    bool ok = !name.empty() && !dir.empty() && load_nib(c, dir + "/" + name + ".nib", owner, &view);
+    c.ret(ok ? 1 : 0);
+  };
+  F["NSBundle|loadNibNamed:owner:options:"] = F["NSBundle|loadNibNamed:owner:"];
   F["NSBundle|bundleIdentifier"] = [](Core& c) { c.ret(nsstring(c, "com.astralhle." + c.app_name)); };
 
 

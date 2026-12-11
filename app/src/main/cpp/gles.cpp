@@ -51,6 +51,9 @@ void GlCtx::update_mvp() {
   mvp_dirty = false;
 }
 
+// Returns the matrix that GL commands currently target. Call it with the
+// context reference itself: a lambdas that closed over this loop-local helper
+// would dangle once install_gl_hle() returns.
 static float* cur_mat(GlCtx& g) {
   return g.matrix_mode == 0x1701 ? g.proj : g.matrix_mode == 0x1702 ? g.texm : g.model;
 }
@@ -320,7 +323,7 @@ static bool upload_texture(Core& c, GlCtx& g, uint32_t target, uint32_t w, uint3
       if (type == 0x1401 && comps == 4) {
         uint32_t r = c.mem.read8(pixels + off), gg = c.mem.read8(pixels + off + 1);
         uint32_t b = c.mem.read8(pixels + off + 2), a = c.mem.read8(pixels + off + 3);
-        out = (a << 24) | (b << 16) | (gg << 8) | r;
+        out = (a << 24) | (r << 16) | (gg << 8) | b;   // packed as ARGB
       } else if (type == 0x1401 && comps == 3) {
         uint32_t r = c.mem.read8(pixels + off), gg = c.mem.read8(pixels + off + 1), b = c.mem.read8(pixels + off + 2);
         out = 0xFF000000u | (b << 16) | (gg << 8) | r;
@@ -366,19 +369,20 @@ static void gl_tex_param(GlCtx& g, uint32_t pname, uint32_t v) {
 void install_gl_hle(Core& c) {
   auto& F = c.fns;
   GlCtx& g = *c.gl_ctx;
-  auto cur = [&]() -> float* { return cur_mat(g); };
 
-  F["_glMatrixMode"] = [&](Core& c) { g.matrix_mode = c.arg(0); c.ret(0); };
-  F["_glLoadIdentity"] = [&](Core& c) { mat_identity(cur()); g.mvp_dirty = true; c.ret(0); };
+  F["_glMatrixMode"] = [&](Core& c) {
+    g.matrix_mode = c.arg(0); c.ret(0);
+  };
+  F["_glLoadIdentity"] = [&](Core& c) { mat_identity(cur_mat(g)); g.mvp_dirty = true; c.ret(0); };
   F["_glTranslatef"] = [&](Core& c) {
-    float* m = cur();
+    float* m = cur_mat(g);
     mat_identity(g.mvp);  // reuse as scratch
     g.mvp[12] = bits_to_float(c.arg(0)); g.mvp[13] = bits_to_float(c.arg(1)); g.mvp[14] = bits_to_float(c.arg(2));
     mat_mul(m, m, g.mvp);
     g.mvp_dirty = true; c.ret(0);
   };
   F["_glScalef"] = [&](Core& c) {
-    float* m = cur();
+    float* m = cur_mat(g);
     mat_identity(g.mvp);
     g.mvp[0] = bits_to_float(c.arg(0)); g.mvp[5] = bits_to_float(c.arg(1)); g.mvp[10] = bits_to_float(c.arg(2));
     mat_mul(m, m, g.mvp);
@@ -394,7 +398,7 @@ void install_gl_hle(Core& c) {
                    x * y * ic - z * sn, y * y * ic + cs, z * y * ic + x * sn, 0,
                    x * z * ic + y * sn, y * z * ic - x * sn, z * z * ic + cs, 0,
                    0, 0, 0, 1};
-    float* m = cur();
+    float* m = cur_mat(g);
     mat_mul(g.mvp, r, m);
     memcpy(m, g.mvp, 64);
     g.mvp_dirty = true; c.ret(0);
@@ -406,7 +410,7 @@ void install_gl_hle(Core& c) {
     memset(m, 0, 64);
     m[0] = 2 / (r - l); m[5] = 2 / (t - b); m[10] = -2 / (f - n);
     m[12] = -(r + l) / (r - l); m[13] = -(t + b) / (t - b); m[14] = -(f + n) / (f - n); m[15] = 1;
-    float* cm = cur();
+    float* cm = cur_mat(g);
     mat_mul(g.mvp, m, cm);
     memcpy(cm, g.mvp, 64);
     g.mvp_dirty = true; c.ret(0);
@@ -418,7 +422,7 @@ void install_gl_hle(Core& c) {
     memset(m, 0, 64);
     m[0] = 2 * n / (r - l); m[5] = 2 * n / (t - b); m[8] = (r + l) / (r - l);
     m[9] = (t + b) / (t - b); m[10] = -(f + n) / (f - n); m[11] = -1; m[14] = -2 * f * n / (f - n);
-    float* cm = cur();
+    float* cm = cur_mat(g);
     mat_mul(g.mvp, m, cm);
     memcpy(cm, g.mvp, 64);
     g.mvp_dirty = true; c.ret(0);
@@ -426,23 +430,25 @@ void install_gl_hle(Core& c) {
   F["_glMultMatrixf"] = [&](Core& c) {
     float m[16];
     for (int i = 0; i < 16; i++) m[i] = bits_to_float(c.mem.read32(c.arg(0) + i * 4));
-    float* cm = cur();
+    float* cm = cur_mat(g);
     mat_mul(g.mvp, m, cm);
     memcpy(cm, g.mvp, 64);
     g.mvp_dirty = true; c.ret(0);
   };
   F["_glPushMatrix"] = [&](Core& c) {
     std::vector<float>& st = g.matrix_mode == 0x1701 ? g.stack_proj : g.matrix_mode == 0x1702 ? g.stack_tx : g.stack_mv;
-    if (st.size() < 16 * 32) st.insert(st.end(), cur(), cur() + 16);
+    if (st.size() < 16 * 32) st.insert(st.end(), cur_mat(g), cur_mat(g) + 16);
     c.ret(0);
   };
   F["_glPopMatrix"] = [&](Core& c) {
     std::vector<float>& st = g.matrix_mode == 0x1701 ? g.stack_proj : g.matrix_mode == 0x1702 ? g.stack_tx : g.stack_mv;
-    if (st.size() >= 64) { memcpy(cur(), &st[st.size() - 16], 64); st.resize(st.size() - 16); g.mvp_dirty = true; }
+    if (st.size() >= 64) { memcpy(cur_mat(g), &st[st.size() - 16], 64); st.resize(st.size() - 16); g.mvp_dirty = true; }
     c.ret(0);
   };
   F["_glViewport"] = [&](Core& c) {
     g.viewport[0] = c.arg(0); g.viewport[1] = c.arg(1); g.viewport[2] = c.arg(2); g.viewport[3] = c.arg(3);
+    // A view with no size yet must not blank the whole frame: use the screen.
+    if (!g.viewport[2] || !g.viewport[3]) { g.viewport[2] = c.ui_fb_w; g.viewport[3] = c.ui_fb_h; }
     g.resize_fb(g.viewport[2], g.viewport[3]);
     c.ret(0);
   };
@@ -623,7 +629,15 @@ void install_gl_hle(Core& c) {
   F["_glGetTexParameteriv"] = F["_glGetTexParameteri"];
   F["_glGetTexParameterfv"] = [&](Core& c) { F["_glGetTexParameteri"](c); c.ret(0); };
   F["_glGetTexEnviv"] = [&](Core& c) { c.mem.write32(c.arg(2), g.tex_env_mode); c.ret(0); };
-  F["_glGetRenderbufferParameterivOES"] = [&](Core& c) { c.mem.write32(c.arg(2), g.fb_w); c.ret(0); };
+  F["_glGetRenderbufferParameterivOES"] = [&](Core& c) {
+    // GL_RENDERBUFFER_WIDTH_OES 0x8D42, GL_RENDERBUFFER_HEIGHT_OES 0x8D43.
+    uint32_t v = c.arg(1) == 0x8D43 ? g.fb_h : g.fb_w;
+    c.mem.write32(c.arg(2), v); c.ret(0);
+  };
+  F["_glRenderbufferStorageOES"] = [&](Core& c) {
+    if (c.arg(2) && c.arg(3)) g.resize_fb(c.arg(2), c.arg(3));
+    c.ret(0);
+  };
   F["_glGetFramebufferAttachmentParameterivOES"] = [&](Core& c) { c.mem.write32(c.arg(3), 0); c.ret(0); };
   F["_glGetProgramiv"] = [&](Core& c) { c.mem.write32(c.arg(2), 1); c.ret(0); };
   F["_glGetShaderiv"] = [&](Core& c) { c.mem.write32(c.arg(2), 1); c.ret(0); };
@@ -642,7 +656,7 @@ void install_gl_hle(Core& c) {
                         "_glGetShaderSource", "_glHint", "_glLightModelf", "_glLightModelfv", "_glLightf", "_glLightfv",
                         "_glLineWidth", "_glLinkProgram", "_glMaterialf", "_glMaterialfv", "_glPointParameterf",
                         "_glPointParameterfv", "_glPointSize", "_glPolygonOffset", "_glReleaseShaderCompiler",
-                        "_glRenderbufferStorageOES", "_glSampleCoverage", "_glShaderBinary", "_glShaderSource",
+                        "_glSampleCoverage", "_glShaderBinary", "_glShaderSource",
                         "_glStencilFunc", "_glStencilMask", "_glStencilOp", "_glUniform1f", "_glUniform1i",
                         "_glUniform2f", "_glUniform3f", "_glUniform4f", "_glUniformMatrix4fv", "_glUseProgram",
                         "_glValidateProgram", "_glVertexAttribPointer", "_glFinish", "_glFlush", "_glGenBuffers",
