@@ -54,6 +54,12 @@ class Core {
   uint32_t ns_notif_center = 0, ns_bundle_main = 0, ns_file_mgr = 0;
   uint32_t ns_device = 0, ns_accelerometer = 0;
   std::vector<uint32_t> ns_timers;           // scheduled NSTimer objects
+  // Each timer fires at its own interval, like a real run loop. Without this a
+  // game with a 1/30 s timer ran at twice its speed under a 60 Hz frame loop.
+  std::unordered_map<uint32_t, double> timer_period_;   // timer object -> seconds between fires
+  std::unordered_map<uint32_t, double> timer_next_;     // timer object -> time of the next fire
+  double emu_time = 0;                       // emulated seconds since the first frame
+  uint32_t frame_hz = 60;                    // frames the app steps in one second
   uint32_t runloop_frames = 300;             // how many event-loop frames to simulate
   uint32_t frames_run = 0;
   int shot_frame = -1;                       // event-loop frame number to screenshot

@@ -85,7 +85,7 @@ void install_uikit_views(Core& core) {
                         "UIApplication|setAnimationDelegate:", "UIApplication|setAnimationDidStopSelector:",
                         "UIApplication|commitAnimations"})
     F[n] = [](Core& c) { c.ret(0); };
-  F["NSTimer|invalidate"] = [](Core& c) { c.mem.write32(c.cpu.r[0] + 20, 0); c.ret(0); };
+  // -invalidate: lives in objc_hle_data.cpp, next to the timer that schedules it.
   F["NSTimer|isValid"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 20) ? 1 : 0); };
   F["UIEvent|allTouches"] = [](Core& c) { c.ret(c.touch_set_obj); };
   F["UIEvent|touchesForView:"] = [](Core& c) { c.ret(c.touch_set_obj); };

@@ -24,19 +24,38 @@ bool Core::run_frame() {
   auto note = [&](const std::string& s) { if (log.size() < kLogCap) log += s; };
   std::vector<uint32_t> timers = ns_timers;
   std::vector<uint32_t> keep;
+  // One frame is one 1/frame_hz step of emulated time. A timer fires only when
+  // its own interval has passed, so every game keeps the speed it was made for.
+  emu_time += 1.0 / (frame_hz ? frame_hz : 60);
   for (uint32_t t : timers) {
     uint32_t target = mem.read32(t + 8);
     std::string sel = mem.cstring(mem.read32(t + 12), 120);
     if (!target || sel.empty()) continue;
+    const bool repeats = mem.read32(t + 20) != 0;
+    // How many times this timer is due in this frame. At a low frame rate a fast
+    // timer fires more than once, so the game keeps the speed it was made for.
+    int fires = 1;
+    auto pi = timer_period_.find(t);
+    if (pi != timer_period_.end() && pi->second > 0.001) {
+      auto ni = timer_next_.find(t);
+      double next = ni == timer_next_.end() ? emu_time : ni->second;
+      if (emu_time + 1e-6 < next) { if (repeats) keep.push_back(t); continue; }   // not yet
+      fires = 0;
+      while (emu_time + 1e-6 >= next && fires < 4) { next += pi->second; fires++; }
+      timer_next_[t] = next;
+    }
     if (frames_run < 20 || (state_watch && (frames_run % 10) == 0)) {
       char db[200]; snprintf(db, sizeof db, "\n[dbg] frame %u state=%u flag=%u sel='%s'", frames_run,
                              state_addr ? mem.read32(state_addr) : 0,
                              sound_flag_addr ? mem.read32(sound_flag_addr) : 0, sel.c_str());
       note(db);
     }
-    objc_call(target, sel, { t });
-    if (g_watch_log && !g_watch_log->empty()) { note(*g_watch_log); g_watch_log->clear(); }
-    if (mem.read32(t + 20)) keep.push_back(t);   // repeats flag; one-shot timers are removed
+    for (int f = 0; f < fires; f++) {
+      objc_call(target, sel, { t });
+      if (g_watch_log && !g_watch_log->empty()) { note(*g_watch_log); g_watch_log->clear(); }
+      if (exited) break;
+    }
+    if (repeats) keep.push_back(t);   // one-shot timers are removed
     if (exited) break;
   }
   ns_timers = keep;

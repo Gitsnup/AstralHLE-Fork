@@ -156,10 +156,33 @@ void install_objc_hle_data(Fwd& F) {
     c.mem.write32(o + 8, c.oarg(2));
     c.mem.write32(o + 12, c.oarg(3));
     c.mem.write32(o + 20, c.oarg(5));
+    // The interval is a double: keep both halves so the run loop can wait for it.
+    uint64_t bits = ((uint64_t)c.oarg(1) << 32) | c.oarg(0);
+    double period = 0;
+    memcpy(&period, &bits, 8);
+    if (period > 0 && period < 60) {
+      c.timer_period_[o] = period;
+      char b[120];
+      snprintf(b, sizeof b, "\n[timer] every %.4f s -> %s", period, c.mem.cstring(c.oarg(3), 120).c_str());
+      c.log += b;
+    }
     c.ns_timers.push_back(o);
     c.ret(o);
   };
-  F["NSTimer|invalidate"] = [](Core& c) { c.ret(0); };
+  // A stopped timer must leave the run loop. This entry is installed last, so it
+  // is the one that runs: the old no-op left two mainLoop timers alive and the
+  // game ran at twice its speed.
+  F["NSTimer|invalidate"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0];
+    if (!self) { c.ret(0); return; }
+    c.mem.write32(self + 20, 0);
+    for (size_t i = 0; i < c.ns_timers.size();) {
+      if (c.ns_timers[i] == self) c.ns_timers.erase(c.ns_timers.begin() + i); else i++;
+    }
+    c.timer_period_.erase(self);
+    c.timer_next_.erase(self);
+    c.ret(0);
+  };
 
   // ---- UIImage / UIFont
   F["UIImage|imageNamed:"] = [](Core& c) {

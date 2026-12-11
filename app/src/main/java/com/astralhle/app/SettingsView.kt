@@ -13,7 +13,6 @@ import android.view.ViewGroup
 import android.widget.FrameLayout
 import android.widget.LinearLayout
 import android.widget.ScrollView
-import android.widget.SeekBar
 import android.widget.Switch
 import android.widget.TextView
 import android.widget.Toast
@@ -172,8 +171,12 @@ class SettingsView(ctx: Context, private val onClose: () -> Unit) : FrameLayout(
         footnote("Minimal keeps the original iPhone screen shape. Full fills the phone screen. Display mode and the FPS counter apply the next time you start a game.")
 
         header("EMULATION")
-        card(listOf(switchRow("Force run", "forceRun", true)) + ramRows())
-        footnote("Force run keeps the game running when it calls a function the core does not have yet. That call returns nil and the report lists it. RAM limit is the most memory the game may use; the original iPhones had 128 to 512 MB. Auto picks a safe value for this phone.")
+        val cap = Prefs.fpsCap(c)
+        val capIndex = when { cap <= 30 -> 0; cap < 120 -> 1; else -> 2 }
+        card(listOf(
+            segRow("Speed", listOf("30 fps", "60 fps", "120 fps"), capIndex) { Prefs.setInt(c, "fpsCap", listOf(30, 60, 120)[it]) },
+            switchRow("Force run", "forceRun", true)))
+        footnote("Speed is how many frames a second the emulator draws. 60 matches the original iPhone games. 30 uses less power. 120 is smoother on a fast phone. A game keeps its own speed at all three values. Force run keeps the game running when it calls a function the core does not have yet; that call returns nil and the report lists it.")
 
         header("DEVICE")
         card(listOf(
@@ -197,41 +200,6 @@ class SettingsView(ctx: Context, private val onClose: () -> Unit) : FrameLayout(
             text = "\u00a9 Copyright reserved by 7.0Transformers Editz"; setTextColor(Color.argb(130, 255, 255, 255)); textSize = 11f; gravity = Gravity.CENTER
         }, LinearLayout.LayoutParams(-1, -2))
         scroll.post { scroll.scrollTo(0, keep) }
-    }
-
-    /** RAM limit: Auto switch plus a slider from 1 MB to 2 GB (steps are powers of two, so it is easy to use). */
-    private fun ramRows(): List<View> {
-        val c = context
-        val auto = Prefs.getBool(c, "ramAuto", true)
-        val mb = Ram.limitMb(c)
-        val rows = ArrayList<View>()
-        rows += switchRow("RAM limit: Auto", "ramAuto", true, rebuild = true)
-        val box = LinearLayout(c).apply { orientation = LinearLayout.VERTICAL; setPadding((16 * d).toInt(), (13 * d).toInt(), (16 * d).toInt(), (14 * d).toInt()) }
-        val head = LinearLayout(c).apply { orientation = LinearLayout.HORIZONTAL; gravity = Gravity.CENTER_VERTICAL }
-        head.addView(TextView(c).apply { text = "RAM limit"; textSize = 16f; setTextColor(if (auto) Color.argb(110, 255, 255, 255) else Color.WHITE) }, LinearLayout.LayoutParams(0, -2, 1f))
-        val value = TextView(c).apply { text = Ram.label(mb) + (if (auto) "  (auto)" else ""); textSize = 15f; setTextColor(accent) }
-        head.addView(value); box.addView(head)
-        val warn = TextView(c).apply { text = "Below 64 MB most games will not start."; textSize = 12f; setTextColor(Color.rgb(255, 170, 90)); visibility = if (mb < 64) View.VISIBLE else View.GONE }
-        val seek = SeekBar(c).apply {
-            max = 110
-            progress = (10 * Math.log(mb.toDouble()) / Math.log(2.0)).toInt().coerceIn(0, 110)
-            isEnabled = !auto
-            progressTintList = ColorStateList.valueOf(accent); thumbTintList = ColorStateList.valueOf(Color.WHITE)
-            setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
-                override fun onProgressChanged(sb: SeekBar?, p: Int, fromUser: Boolean) {
-                    val v = Math.pow(2.0, p / 10.0).toInt().coerceIn(1, 2048)
-                    value.text = Ram.label(v)
-                    warn.visibility = if (v < 64) View.VISIBLE else View.GONE
-                    if (fromUser) Prefs.setInt(c, "ramMb", v)
-                }
-                override fun onStartTrackingTouch(sb: SeekBar?) {}
-                override fun onStopTrackingTouch(sb: SeekBar?) {}
-            })
-        }
-        box.addView(seek, LinearLayout.LayoutParams(-1, -2).apply { topMargin = (8 * d).toInt() })
-        box.addView(warn)
-        rows += box
-        return rows
     }
 
     private fun pickDateTime(auto: Boolean) {

@@ -13,7 +13,9 @@ using namespace uikit_detail;
 void Core::render_ui() {
   const size_t npix = (size_t)ui_fb_w * ui_fb_h;
   if (ui_fb.size() != npix * 4) ui_fb.resize(npix * 4);
-  uint32_t* dst = (uint32_t*)ui_fb.data();   // little endian: 0xAARRGGBB
+  // ui_fb holds bytes in R,G,B,A order (the PNG writer and blend() use them
+  // that way), so a GL pixel must be swapped before it goes in.
+  uint32_t* dst = (uint32_t*)ui_fb.data();
   uint32_t root = ui_window;
   if (!root || view_subviews[root].empty()) {
     if (last_view_controller) {
@@ -40,7 +42,8 @@ void Core::render_ui() {
     for (uint32_t y = 0; y < ui_fb_h; y++) {
       const uint32_t* row = src + ui_blit_y_[y];
       uint32_t* out = dst + (size_t)y * ui_fb_w;
-      for (uint32_t x = 0; x < ui_fb_w; x++) out[x] = 0xFF000000u | (row[ui_blit_x_[x]] & 0x00FFFFFFu);
+      for (uint32_t x = 0; x < ui_fb_w; x++)
+        out[x] = (__builtin_bswap32(row[ui_blit_x_[x]]) >> 8) | 0xFF000000u;   // 0xAARRGGBB -> R,G,B,A bytes
     }
   } else {
     for (size_t i = 0; i < npix; i++) dst[i] = 0xFF000000u;

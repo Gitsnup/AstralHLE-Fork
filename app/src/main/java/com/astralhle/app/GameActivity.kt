@@ -119,9 +119,10 @@ class GameActivity : Activity() {
                 text = when {
                     !AstralCore.ensureLoaded() -> "The native core could not be loaded: " + AstralCore.error()
                     exeFile == null -> "Could not read the game's executable from the IPA."
-                    AstralCore.sessionStart(exeFile.path, Options.deviceIds[Prefs.deviceIndex(this)], 20_000_000L, Ram.limitMb(this), Prefs.forceRun(this)) -> {
+                    AstralCore.sessionStart(exeFile.path, Options.deviceIds[Prefs.deviceIndex(this)], 20_000_000L, Ram.limitMb(this), Prefs.forceRun(this), Prefs.fpsCap(this)) -> {
                         val w = AstralCore.sessionWidth()
                         val h = AstralCore.sessionHeight()
+                        val frameMs = (1000L / Prefs.fpsCap(this)).coerceAtLeast(1L)
                         val px = IntArray(w * h)
                         var shown = false
                         // One frame: run the core, copy the picture, show it. A Bitmap may be
@@ -140,10 +141,11 @@ class GameActivity : Activity() {
                                 }
                             }
                             gameView.drawPixels(px)
-                            // Keep about 60 frames a second; do not add a full 16 ms on top
+                            countFrame()
+                            // Hold the chosen frame rate; do not add the full wait on top
                             // of a slow frame.
                             val spentMs = (System.nanoTime() - t0) / 1_000_000L
-                            if (spentMs < 16) Thread.sleep(16 - spentMs)
+                            if (spentMs < frameMs) Thread.sleep(frameMs - spentMs)
                         }
                         AstralCore.sessionReport()
                     }
@@ -276,7 +278,9 @@ class GameActivity : Activity() {
         val now = System.nanoTime()
         if (now - lastTs >= 1_000_000_000L) {
             val fps = frames * 1.0e9 / (now - lastTs); frames = 0; lastTs = now
-            fpsView?.text = "FPS: %.0f".format(fps)
+            val text = "FPS: %.0f".format(fps)
+            // The game loop calls this from its own thread; post reaches the UI thread.
+            fpsView?.post { fpsView?.text = text }
         }
     }
 

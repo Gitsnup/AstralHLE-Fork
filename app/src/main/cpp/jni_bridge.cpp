@@ -6,8 +6,10 @@
 // then finds the nib files and images next to that file, and maps /<name>.app/... guest paths to it.
 namespace {
 
-void setup_core(astral::Core& core, const std::string& exe, const char* dev, jint ramLimitMb, jboolean forceRun) {
+void setup_core(astral::Core& core, const std::string& exe, const char* dev, jint ramLimitMb, jboolean forceRun, jint fps = 0) {
   core.device_model = dev ? dev : "";
+  // The frame rate the app steps. One frame is one 1/fps step of emulated time.
+  core.frame_hz = fps > 0 ? (uint32_t)fps : 60;
   size_t slash = exe.rfind('/');
   if (slash != std::string::npos && slash > 0) {
     core.bundle_dir = exe.substr(0, slash);
@@ -54,7 +56,7 @@ Java_com_astralhle_app_AstralCore_run(JNIEnv* env, jclass, jstring execPath, jst
 
 // ---- live session: boot once, then step one frame per call and copy the picture out.
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_astralhle_app_AstralCore_sessionStart(JNIEnv* env, jclass, jstring execPath, jstring deviceModel, jlong maxInsns, jint ramLimitMb, jboolean forceRun) {
+Java_com_astralhle_app_AstralCore_sessionStart(JNIEnv* env, jclass, jstring execPath, jstring deviceModel, jlong maxInsns, jint ramLimitMb, jboolean forceRun, jint fps) {
   const char* path = env->GetStringUTFChars(execPath, nullptr);
   const char* dev = env->GetStringUTFChars(deviceModel, nullptr);
   bool ok = false;
@@ -62,7 +64,7 @@ Java_com_astralhle_app_AstralCore_sessionStart(JNIEnv* env, jclass, jstring exec
     if (g_session) { delete g_session; g_session = nullptr; }
     std::string exe(path ? path : "");
     g_session = new astral::Core();
-    setup_core(*g_session, exe, dev, ramLimitMb, forceRun);
+    setup_core(*g_session, exe, dev, ramLimitMb, forceRun, fps);
     ok = g_session->start_session(exe, (uint64_t)maxInsns);
   } catch (...) {
     ok = false;

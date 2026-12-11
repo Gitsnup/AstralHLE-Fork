@@ -47,6 +47,7 @@ object Prefs {
     fun fpsCorner(c: Context) = getInt(c, "fpsCorner", 1)          // 0 TL, 1 TR, 2 BR, 3 BL
     fun displayFull(c: Context) = getBool(c, "displayFull", false) // false = Minimal (original aspect ratio)
     fun forceRun(c: Context) = getBool(c, "forceRun", true)        // keep running when a call is not implemented
+    fun fpsCap(c: Context) = getInt(c, "fpsCap", 60).coerceIn(15, 240)   // frames per second the core steps
     fun lockScreen(c: Context) = getBool(c, "lockScreen", true)
     fun backend(c: Context): Backend = try { Backend.valueOf(getStr(c, "backend", "AUTO")!!) } catch (e: Exception) { Backend.AUTO }
     fun deviceIndex(c: Context) = getInt(c, "device", 0)
