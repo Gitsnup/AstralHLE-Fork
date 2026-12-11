@@ -3,8 +3,7 @@
 Fork of an Android app that is being built to run old iPhone OS games (iPhone OS 1 to iOS 5) on Android 7.0+.
 
 ## Status
-Early development (v0.2.1). The launcher, the settings and the first part of the emulation core work.
-Games do not run yet: the core loads a game's real code and runs it up to its first Objective-C call.
+Early development (v0.2.1). The launcher, the settings and part of the emulation core work.
 
 ## What works so far
 - Lock screen, home screen and glass look, with smooth open and close animations
@@ -14,6 +13,7 @@ Games do not run yet: the core loads a game's real code and runs it up to its fi
 - Games open in portrait or landscape, as the game asks
 - Floating button to close a game
 - Emulation core in C++: Mach-O loader, ARMv6 interpreter (ARM, Thumb, VFP), C library functions
+- MarioPong 1.0 (barely)
 
 ## Notes
 Not affiliated with Apple. Use only games you own.
