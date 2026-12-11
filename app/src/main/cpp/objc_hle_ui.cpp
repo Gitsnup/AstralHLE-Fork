@@ -14,6 +14,77 @@ namespace astral {
 
 static std::string g_watch_buf;   // separate buffer for the state-write watch (never point it at Core::log)
 
+// One event-loop frame: fire the scheduled timers, then deliver touches and
+// sample the watched outlets. The same body runs in the report (a fixed number
+// of frames) and in a live session (one frame per call from the app).
+bool Core::run_frame() {
+  std::vector<uint32_t> timers = ns_timers;
+  std::vector<uint32_t> keep;
+  for (uint32_t t : timers) {
+    uint32_t target = mem.read32(t + 8);
+    std::string sel = mem.cstring(mem.read32(t + 12), 120);
+    if (!target || sel.empty()) continue;
+    if (frames_run < 20 || (state_watch && (frames_run % 10) == 0)) {
+      char db[200]; snprintf(db, sizeof db, "\n[dbg] frame %u state=%u flag=%u sel='%s'", frames_run,
+                             state_addr ? mem.read32(state_addr) : 0,
+                             sound_flag_addr ? mem.read32(sound_flag_addr) : 0, sel.c_str());
+      log += db;
+    }
+    objc_call(target, sel, { t });
+    if (g_watch_log && !g_watch_log->empty()) { log += *g_watch_log; g_watch_log->clear(); }
+    if (mem.read32(t + 20)) keep.push_back(t);   // repeats flag; one-shot timers are removed
+    if (exited) break;
+  }
+  ns_timers = keep;
+  if (shot_frame >= 0 && (int)frames_run == shot_frame) {
+    if (gl_dump_png(*this, shot_path.c_str())) log += "\n[screenshot] wrote " + shot_path + " at frame " + std::to_string(frames_run);
+    else log += "\n[screenshot] FAILED writing " + shot_path;
+  }
+  frames_run++;
+  if (audio_queue_started && sound_flag_addr && (int)frames_run >= (int)audio_flag_delay
+      && mem.read32(sound_flag_addr) == 0) {
+    mem.write32(sound_flag_addr, 1);   // sound engine is up: let the game proceed past loading
+    log += "\n[dbg] sound flag set at frame " + std::to_string(frames_run);
+  }
+  // synthetic touches: build NSSet{UITouch} and deliver began/ended to the view
+  bool do_touch = (touch_frame >= 0 && (int)frames_run == touch_frame);
+  float tpx = touch_x, tpy = touch_y;
+  for (auto& ev : touch_events)
+    if (ev.frame == frames_run) { do_touch = true; tpx = ev.x; tpy = ev.y; }
+  if (do_touch && last_view_controller) {
+    uint32_t vc = last_view_controller;
+    std::string vcls = objc_class_name_at(mem.read32(vc));
+    if (vcls.empty()) {
+      auto it = objc_obj_class.find(vc);
+      if (it != objc_obj_class.end()) vcls = it->second;
+    }
+    if (!vcls.empty() && objc_responds_to(vcls, "touchesBegan:withEvent:")) {
+      touch_x = tpx; touch_y = tpy;
+      uint32_t tx = objc_new_object("UITouch", 12);
+      mem.write32(tx + 4, float_to_bits(tpx));
+      mem.write32(tx + 8, float_to_bits(tpy));
+      uint32_t ts = objc_new_object("NSSet", 8);
+      mem.write32(ts + 4, tx);
+      touch_ui_obj = tx; touch_set_obj = ts;
+      uint32_t ev = objc_new_object("UIEvent", 8);   // the game reads [event allTouches]
+      objc_call(vc, "touchesBegan:withEvent:", { ts, ev });
+      if (!exited && objc_responds_to(vcls, "touchesMoved:withEvent:"))
+        objc_call(vc, "touchesMoved:withEvent:", { ts, ev });
+      log += "\n[dbg] touch injected at frame " + std::to_string(frames_run);
+    }
+  }
+  // sample watched outlets (ball, paddle) every 30 frames
+  if ((frames_run % 30) == 0) {
+    for (auto& kv : watch_objs) {
+      uint32_t o = kv.second;
+      float x = f32b(mem.read32(o + 4)) + f32b(mem.read32(o + 12)) / 2;
+      float y = f32b(mem.read32(o + 8)) + f32b(mem.read32(o + 16)) / 2;
+      watch_tracks[kv.first].push_back({x, y});
+    }
+  }
+  return !exited;
+}
+
 void install_objc_hle_ui(Fwd& F) {
   // ---- UIApplication and the event loop entry point
   F["_UIApplicationMain"] = [](Core& c) {
@@ -64,71 +135,13 @@ void install_objc_hle_ui(Fwd& F) {
       c.stop_reason = "Reached the UIApplication event loop (no timers scheduled)";
       return;
     }
-    for (uint32_t frame = 0; frame < c.runloop_frames && !c.exited; frame++) {
-      std::vector<uint32_t> timers = c.ns_timers;
-      std::vector<uint32_t> keep;
-      for (uint32_t t : timers) {
-        uint32_t target = c.mem.read32(t + 8);
-        std::string sel = c.mem.cstring(c.mem.read32(t + 12), 120);
-        if (!target || sel.empty()) continue;
-        if (frame < 20 || (c.state_watch && (frame % 10) == 0)) {
-          char db[200]; snprintf(db, sizeof db, "\n[dbg] frame %u state=%u flag=%u sel='%s'", frame,
-                                 c.state_addr ? c.mem.read32(c.state_addr) : 0,
-                                 c.sound_flag_addr ? c.mem.read32(c.sound_flag_addr) : 0, sel.c_str());
-          c.log += db;
-        }
-        c.objc_call(target, sel, { t });
-        if (g_watch_log && !g_watch_log->empty()) { c.log += *g_watch_log; g_watch_log->clear(); }
-        if (c.mem.read32(t + 20)) keep.push_back(t);   // repeats flag; one-shot timers are removed
-        if (c.exited) break;
-      }
-      c.ns_timers = keep;
-      if (c.shot_frame >= 0 && (int)c.frames_run == c.shot_frame) {
-        if (gl_dump_png(c, c.shot_path.c_str())) c.log += "\n[screenshot] wrote " + c.shot_path + " at frame " + std::to_string(c.frames_run);
-        else c.log += "\n[screenshot] FAILED writing " + c.shot_path;
-      }      c.frames_run++;
-      if (c.audio_queue_started && c.sound_flag_addr && (int)c.frames_run >= (int)c.audio_flag_delay
-          && c.mem.read32(c.sound_flag_addr) == 0) {
-        c.mem.write32(c.sound_flag_addr, 1);   // sound engine is up: let the game proceed past loading
-        c.log += "\n[dbg] sound flag set at frame " + std::to_string(c.frames_run);
-      }      // synthetic touches: build NSSet{UITouch} and deliver began/ended to the view
-      bool do_touch = (c.touch_frame >= 0 && (int)c.frames_run == c.touch_frame);
-      float tpx = c.touch_x, tpy = c.touch_y;
-      for (auto& ev : c.touch_events)
-        if (ev.frame == c.frames_run) { do_touch = true; tpx = ev.x; tpy = ev.y; }
-      if (do_touch && c.last_view_controller) {
-        uint32_t vc = c.last_view_controller;
-        std::string vcls = c.objc_class_name_at(c.mem.read32(vc));
-        if (vcls.empty()) {
-          auto it = c.objc_obj_class.find(vc);
-          if (it != c.objc_obj_class.end()) vcls = it->second;
-        }
-        if (!vcls.empty() && c.objc_responds_to(vcls, "touchesBegan:withEvent:")) {
-          c.touch_x = tpx; c.touch_y = tpy;
-          uint32_t tx = c.objc_new_object("UITouch", 12);
-          c.mem.write32(tx + 4, c.float_to_bits(tpx));
-          c.mem.write32(tx + 8, c.float_to_bits(tpy));
-          uint32_t ts = c.objc_new_object("NSSet", 8);
-          c.mem.write32(ts + 4, tx);
-          c.touch_ui_obj = tx; c.touch_set_obj = ts;
-          uint32_t ev = c.objc_new_object("UIEvent", 8);   // the game reads [event allTouches]
-          c.objc_call(vc, "touchesBegan:withEvent:", { ts, ev });
-          if (!c.exited && c.objc_responds_to(vcls, "touchesMoved:withEvent:"))
-            c.objc_call(vc, "touchesMoved:withEvent:", { ts, ev });
-
-          c.log += "\n[dbg] touch injected at frame " + std::to_string(c.frames_run);
-        }
-      }
-      // sample watched outlets (ball, paddle) every 30 frames
-      if ((frame % 30) == 0) {
-        for (auto& kv : c.watch_objs) {
-          uint32_t o = kv.second;
-          float x = f32b(c.mem.read32(o + 4)) + f32b(c.mem.read32(o + 12)) / 2;
-          float y = f32b(c.mem.read32(o + 8)) + f32b(c.mem.read32(o + 16)) / 2;
-          c.watch_tracks[kv.first].push_back({x, y});
-        }
-      }
+    if (c.session_mode) {
+      c.session_ready = true;
+      c.stop_after_hle = true;
+      c.stop_reason = "session ready";
+      return;
     }
+    while (c.frames_run < c.runloop_frames && !c.exited && c.run_frame()) {}
     c.stop_after_hle = true;
     c.stop_reason = "Event loop ran " + std::to_string(c.frames_run) + " frame(s) of scheduled timers";
   };
@@ -150,21 +163,10 @@ void install_objc_hle_ui(Fwd& F) {
   F["UIApplication|openURL:"] = [](Core& c) { c.ret(1); };
 
   // ---- UIWindow / UIView
-  F["UIWindow|initWithFrame:"] = [](Core& c) { c.ret(c.cpu.r[0]); };
+  // The real UIView geometry, hierarchy and hidden/alpha state live in uikit.cpp.
+  // Do not register no-op versions here: a later entry would overwrite them and
+  // the compositor would ignore -setFrame:, -setHidden: and -addSubview:.
   F["UIWindow|makeKeyAndVisible"] = [](Core& c) { c.ret(0); };
-  F["UIWindow|addSubview:"] = [](Core& c) { c.ret(0); };
-  F["UIView|initWithFrame:"] = [](Core& c) { c.ret(c.cpu.r[0]); };
-  F["UIView|addSubview:"] = [](Core& c) { c.ret(0); };
-  F["UIView|removeFromSuperview"] = [](Core& c) { c.ret(0); };
-  F["UIView|setFrame:"] = [](Core& c) { c.ret(0); };
-  F["UIView|setAutoresizingMask:"] = [](Core& c) { c.ret(0); };
-  F["UIView|setAutoresizesSubviews:"] = [](Core& c) { c.ret(0); };
-  F["UIView|setBackgroundColor:"] = [](Core& c) { c.ret(0); };
-  F["UIView|setUserInteractionEnabled:"] = [](Core& c) { c.ret(0); };
-  F["UIView|setMultipleTouchEnabled:"] = [](Core& c) { c.ret(0); };
-  F["UIView|setExclusiveTouch:"] = [](Core& c) { c.ret(0); };
-  F["UIView|setHidden:"] = [](Core& c) { c.ret(0); };
-  F["UIView|bringSubviewToFront:"] = [](Core& c) { c.ret(0); };
   F["UIView|sizeWithFont:"] = [](Core& c) { if (c.objc_stret_dest) { c.mem.write32(c.objc_stret_dest, 0); c.mem.write32(c.objc_stret_dest + 4, 0); } };
   F["UIView|layer"] = [](Core& c) {
     uint32_t self = c.cpu.r[0];

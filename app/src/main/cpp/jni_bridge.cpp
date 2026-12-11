@@ -4,6 +4,33 @@
 
 // The Java side unpacks the game's whole .app folder and passes the executable inside it. The core
 // then finds the nib files and images next to that file, and maps /<name>.app/... guest paths to it.
+namespace {
+
+void setup_core(astral::Core& core, const std::string& exe, const char* dev, jint ramLimitMb, jboolean forceRun) {
+  core.device_model = dev ? dev : "";
+  size_t slash = exe.rfind('/');
+  if (slash != std::string::npos && slash > 0) {
+    core.bundle_dir = exe.substr(0, slash);
+    std::string name = core.bundle_dir.substr(core.bundle_dir.rfind('/') + 1);
+    if (name.size() > 4 && name.compare(name.size() - 4, 4, ".app") == 0) name.resize(name.size() - 4);
+    if (!name.empty()) core.app_name = name;
+  }
+  if (ramLimitMb > 0) core.ram_limit_mb = (uint32_t)ramLimitMb;
+  core.force_run = (forceRun == JNI_TRUE);
+}
+
+// The report can contain bytes copied from the game's memory. Keep it plain ASCII so the JVM never rejects it.
+void sanitize(std::string& s) {
+  for (char& ch : s) {
+    unsigned char u = (unsigned char)ch;
+    if (u >= 0x80 || (u < 0x20 && ch != '\n' && ch != '\t')) ch = '?';
+  }
+}
+
+astral::Core* g_session = nullptr;   // live game owned by the Android app
+
+}  // namespace
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_astralhle_app_AstralCore_run(JNIEnv* env, jclass, jstring execPath, jstring deviceModel, jlong maxInsns, jint ramLimitMb, jboolean forceRun) {
   const char* path = env->GetStringUTFChars(execPath, nullptr);
@@ -11,18 +38,9 @@ Java_com_astralhle_app_AstralCore_run(JNIEnv* env, jclass, jstring execPath, jst
   std::string report;
   try {
     astral::Core core;
-    core.device_model = dev;
     std::string exe(path ? path : "");
-    size_t slash = exe.rfind('/');
-    if (slash != std::string::npos && slash > 0) {
-      core.bundle_dir = exe.substr(0, slash);
-      std::string name = core.bundle_dir.substr(core.bundle_dir.rfind('/') + 1);
-      if (name.size() > 4 && name.compare(name.size() - 4, 4, ".app") == 0) name.resize(name.size() - 4);
-      if (!name.empty()) core.app_name = name;
-    }
-    if (ramLimitMb > 0) core.ram_limit_mb = (uint32_t)ramLimitMb;
-    core.force_run = (forceRun == JNI_TRUE);
-    report = core.run_report(path, (uint64_t)maxInsns);
+    setup_core(core, exe, dev, ramLimitMb, forceRun);
+    report = core.run_report(exe, (uint64_t)maxInsns);
   } catch (const std::exception& e) {
     report = std::string("The native core stopped with an error: ") + e.what();
   } catch (...) {
@@ -30,10 +48,81 @@ Java_com_astralhle_app_AstralCore_run(JNIEnv* env, jclass, jstring execPath, jst
   }
   env->ReleaseStringUTFChars(execPath, path);
   env->ReleaseStringUTFChars(deviceModel, dev);
-  // The report can contain bytes copied from the game's memory. Keep it plain ASCII so the JVM never rejects it.
-  for (char& ch : report) {
-    unsigned char u = (unsigned char)ch;
-    if (u >= 0x80 || (u < 0x20 && ch != '\n' && ch != '\t')) ch = '?';
-  }
+  sanitize(report);
   return env->NewStringUTF(report.c_str());
+}
+
+// ---- live session: boot once, then step one frame per call and copy the picture out.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_astralhle_app_AstralCore_sessionStart(JNIEnv* env, jclass, jstring execPath, jstring deviceModel, jlong maxInsns, jint ramLimitMb, jboolean forceRun) {
+  const char* path = env->GetStringUTFChars(execPath, nullptr);
+  const char* dev = env->GetStringUTFChars(deviceModel, nullptr);
+  bool ok = false;
+  try {
+    if (g_session) { delete g_session; g_session = nullptr; }
+    std::string exe(path ? path : "");
+    g_session = new astral::Core();
+    setup_core(*g_session, exe, dev, ramLimitMb, forceRun);
+    ok = g_session->start_session(exe, (uint64_t)maxInsns);
+  } catch (...) {
+    ok = false;
+  }
+  env->ReleaseStringUTFChars(execPath, path);
+  env->ReleaseStringUTFChars(deviceModel, dev);
+  return ok ? JNI_TRUE : JNI_FALSE;
+}
+
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_astralhle_app_AstralCore_sessionStep(JNIEnv*, jclass) {
+  if (!g_session) return JNI_FALSE;
+  try {
+    return g_session->step_frame() ? JNI_TRUE : JNI_FALSE;
+  } catch (...) {
+    return JNI_FALSE;
+  }
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_astralhle_app_AstralCore_sessionWidth(JNIEnv*, jclass) {
+  return g_session ? (jint)g_session->ui_fb_w : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_astralhle_app_AstralCore_sessionHeight(JNIEnv*, jclass) {
+  return g_session ? (jint)g_session->ui_fb_h : 0;
+}
+
+// Copies the composed frame into the caller's int array as 0xAARRGGBB.
+extern "C" JNIEXPORT jboolean JNICALL
+Java_com_astralhle_app_AstralCore_sessionFrame(JNIEnv* env, jclass, jintArray out) {
+  if (!g_session || !out) return JNI_FALSE;
+  uint32_t w = g_session->ui_fb_w, h = g_session->ui_fb_h;
+  const std::vector<uint8_t>& fb = g_session->ui_fb;
+  if (fb.size() < (size_t)w * h * 4 || env->GetArrayLength(out) < (jsize)(w * h)) return JNI_FALSE;
+  jint* px = env->GetIntArrayElements(out, nullptr);
+  if (!px) return JNI_FALSE;
+  for (uint32_t i = 0; i < w * h; i++) {
+    const uint8_t* p = &fb[(size_t)i * 4];
+    px[i] = (jint)(0xFF000000u | ((uint32_t)p[0] << 16) | ((uint32_t)p[1] << 8) | p[2]);
+  }
+  env->ReleaseIntArrayElements(out, px, 0);
+  return JNI_TRUE;
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_astralhle_app_AstralCore_sessionTouch(JNIEnv*, jclass, jfloat x, jfloat y) {
+  if (g_session) g_session->post_touch((float)x, (float)y);
+}
+
+extern "C" JNIEXPORT jstring JNICALL
+Java_com_astralhle_app_AstralCore_sessionReport(JNIEnv* env, jclass) {
+  std::string report = g_session ? g_session->session_report() : std::string("The core is not running.");
+  sanitize(report);
+  return env->NewStringUTF(report.c_str());
+}
+
+extern "C" JNIEXPORT void JNICALL
+Java_com_astralhle_app_AstralCore_sessionEnd(JNIEnv*, jclass) {
+  delete g_session;
+  g_session = nullptr;
 }

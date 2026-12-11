@@ -55,6 +55,7 @@ class Core {
   int shot_frame = -1;                       // event-loop frame number to screenshot
   std::string shot_path;                     // PNG path for that frame
   uint64_t gl_draws = 0, gl_teximgs = 0;     // renderer diagnostics
+  uint64_t ui_frames = 0;                    // pictures composed by the UIKit compositor
   uint32_t state_watch = 0;                  // guest address logged each 10 frames (game state)
   std::string watch_drain;                   // state-writes drained from the memory watch
   uint32_t touch_set_obj = 0, touch_ui_obj = 0;   // synthetic NSSet/UITouch handed to the guest
@@ -135,6 +136,17 @@ class Core {
   bool apply_section_relocs();
   // Loads, runs for up to max_insns guest instructions and returns a human readable report.
   std::string run_report(const std::string& path, uint64_t max_insns);
+
+  // ---- live session (the Android app): boot the game, then advance one
+  // timer frame at a time and copy the composed picture out.
+  bool session_mode = false;          // UIApplicationMain returns after launch
+  bool session_ready = false;         // launch finished and timers are armed
+  bool start_session(const std::string& path, uint64_t max_insns);
+  bool step_frame();                  // run one frame, then compose ui_fb
+  bool run_frame();                   // one event-loop frame (timers, touches)
+  void render_ui();                   // compose the view tree into ui_fb
+  void post_touch(float x, float y);  // deliver one tap on the next frame
+  std::string session_report();
 
   // ---- helpers for HLE functions
   uint32_t arg(int i) { return i < 4 ? cpu.r[i] : mem.read32(cpu.r[13] + 4 * (i - 4)); }
