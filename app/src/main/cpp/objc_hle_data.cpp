@@ -64,13 +64,13 @@ void install_objc_hle_data(Fwd& F) {
 
   // ---- NSArray
   F["NSArray|count"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 4)); };
-  F["NSArray|objectAtIndex:"] = [](Core& c) { c.ret(c.mem.read32(c.mem.read32(c.cpu.r[0] + 8) + c.oarg(0) * 4)); };
-  F["NSArray|lastObject"] = [](Core& c) { uint32_t n = c.mem.read32(c.cpu.r[0] + 4); c.ret(n ? c.mem.read32(c.mem.read32(c.cpu.r[0] + 8) + (n - 1) * 4) : 0); };
-  F["NSMutableArray|addObject:"] = [](Core& c) {
-    uint32_t self = c.cpu.r[0], n = c.mem.read32(self + 4), buf = c.mem.read32(self + 8);
-    if (n < 64) { c.mem.write32(buf + n * 4, c.oarg(0)); c.mem.write32(self + 4, n + 1); }
-    c.ret(0);
+  F["NSArray|objectAtIndex:"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0], i = c.oarg(0), n = c.mem.read32(self + 4);
+    c.ret(i < n ? c.mem.read32(c.mem.read32(self + 8) + i * 4) : 0);
   };
+  F["NSArray|lastObject"] = [](Core& c) { uint32_t n = c.mem.read32(c.cpu.r[0] + 4); c.ret(n ? c.mem.read32(c.mem.read32(c.cpu.r[0] + 8) + (n - 1) * 4) : 0); };
+  F["NSArray|firstObject"] = F["NSArray|lastObject"];
+  F["NSMutableArray|addObject:"] = [](Core& c) { nsarray_append(c, c.cpu.r[0], c.oarg(0)); c.ret(0); };
   F["NSMutableArray|removeAllObjects"] = [](Core& c) { c.mem.write32(c.cpu.r[0] + 4, 0); c.ret(0); };
 
   // ---- NSNotificationCenter / NSFileManager / UIDevice / UIAccelerometer
@@ -196,12 +196,11 @@ void install_objc_hle_data(Fwd& F) {
     else c.ret(0);
   };
   F["_CFArrayGetCount"] = [](Core& c) { c.ret(c.mem.read32(c.arg(0) + 4)); };
-  F["_CFArrayGetValueAtIndex"] = [](Core& c) { c.ret(c.mem.read32(c.mem.read32(c.arg(0) + 8) + c.arg(1) * 4)); };
-  F["_CFArrayAppendValue"] = [](Core& c) {
-    uint32_t self = c.arg(0), n = c.mem.read32(self + 4), buf = c.mem.read32(self + 8);
-    if (n < 64) { c.mem.write32(buf + n * 4, c.arg(1)); c.mem.write32(self + 4, n + 1); }
-    c.ret(0);
+  F["_CFArrayGetValueAtIndex"] = [](Core& c) {
+    uint32_t self = c.arg(0), i = c.arg(1), n = c.mem.read32(self + 4);
+    c.ret(i < n ? c.mem.read32(c.mem.read32(self + 8) + i * 4) : 0);
   };
+  F["_CFArrayAppendValue"] = [](Core& c) { nsarray_append(c, c.arg(0), c.arg(1)); c.ret(0); };
   F["_CFArrayRemoveValueAtIndex"] = [](Core& c) {
     uint32_t self = c.arg(0), idx = c.arg(1), n = c.mem.read32(self + 4), buf = c.mem.read32(self + 8);
     if (idx < n) {

@@ -54,6 +54,10 @@ Stop Cpu::run(uint64_t max) {
       }
     }
   }
+  // A fault stops the run that caused it. Clear the flag here so the next run
+  // starts clean: a sticky flag would make every later frame stop after one
+  // instruction. run_report still reads the details after the run returns.
+  mem->fault = false;
   uint64_t end = icount + max;
   while (icount < end) {
     uint32_t pc = r[15];

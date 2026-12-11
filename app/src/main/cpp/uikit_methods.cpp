@@ -56,11 +56,14 @@ void install_uikit_views(Core& core) {
   // ---- UIApplication: window access and UIView animations
   F["UIApplication|keyWindow"] = [](Core& c) { c.ret(c.ui_window); };
   F["UIApplication|windows"] = [](Core& c) {
-    uint32_t arr = c.objc_new_object("NSArray", 12);
+    // isa+0, count+4, data ptr+8, capacity+12 (the same layout as nsarray())
+    uint32_t arr = c.objc_new_object("NSArray", 16);
     uint32_t buf = c.guest_alloc(8);
+    c.mem.fill(buf, 0, 8);
     c.mem.write32(buf, c.ui_window);
     c.mem.write32(arr + 4, c.ui_window ? 1 : 0);
     c.mem.write32(arr + 8, buf);
+    c.mem.write32(arr + 12, 2);
     c.ret(arr);
   };
   // UIView animations are class methods on UIView in the 2.x SDK.
@@ -170,11 +173,14 @@ void install_uikit_views(Core& core) {
   // ---- Core Foundation
   F["_CFArrayCreate"] = [](Core& c) {
     uint32_t values = c.arg(1), n = c.arg(2);
-    uint32_t arr = c.objc_new_object("NSArray", 12);
-    uint32_t buf = c.guest_alloc((n ? n : 1) * 4);
-    for (uint32_t i = 0; i < n; i++) c.mem.write32(buf + i * 4, c.mem.read32(values + i * 4));
+    uint32_t cap = n > 8 ? n : 8;   // isa+0, count+4, data ptr+8, capacity+12
+    uint32_t arr = c.objc_new_object("NSArray", 16);
+    uint32_t buf = c.guest_alloc(cap * 4);
+    c.mem.fill(buf, 0, cap * 4);
+    for (uint32_t i = 0; i < n && i < cap; i++) c.mem.write32(buf + i * 4, c.mem.read32(values + i * 4));
     c.mem.write32(arr + 4, n);
     c.mem.write32(arr + 8, buf);
+    c.mem.write32(arr + 12, cap);
     c.ret(arr);
   };
   F["_CFStringAppendCharacters"] = [](Core& c) { c.ret(0); };

@@ -93,19 +93,10 @@ void install_objc_hle_runtime(Fwd& F) {
     else if (dir == 13) base = "/var/mobile/Applications/AstralHLE/Library/Caches";  // NSCachesDirectory
     else if (dir == 8) base = "/var/mobile/Applications/AstralHLE/Library";    // NSLibraryDirectory
     else base = "/var/mobile/Applications/AstralHLE";
-    uint32_t arr = c.objc_new_object("NSArray", 12);
-    c.mem.write32(arr + 4, 1);
-    c.mem.write32(arr + 8, nsstring(c, base));
-    c.ret(arr);
+    c.ret(nsarray(c, { nsstring(c, base) }));
   };
-  F["NSArray|count"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 4)); };
-  F["NSArray|objectAtIndex:"] = [](Core& c) {
-    uint32_t self = c.cpu.r[0], i = c.oarg(0);
-    c.ret(i == 0 ? c.mem.read32(self + 8) : 0);
-  };
-  F["NSArray|lastObject"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 8)); };
-  F["NSArray|firstObject"] = F["NSArray|lastObject"];
-  F["NSMutableArray|addObject:"] = [](Core& c) { c.ret(0); };  // grown on demand later
+  // NSArray and NSMutableArray live in objc_hle_data.cpp. Do not register them
+  // here: this file installs last and would replace them.
 
   // ---- stdio on top of the host filesystem
   F["_fopen"] = [](Core& c) {

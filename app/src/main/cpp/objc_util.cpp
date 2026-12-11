@@ -176,15 +176,36 @@ uint32_t cg_context(Core& c, uint32_t data, uint32_t w, uint32_t h, uint32_t bpr
   return obj;
 }
 
-// Minimal in-guest array used for NSArray / CFArray: isa+0, count+4, data ptr+8 (capacity 64)
+// In-guest array used for NSArray / CFArray: isa+0, count+4, data ptr+8, capacity+12.
+// The capacity is stored so that appends grow the buffer instead of writing
+// past it and corrupting the guest heap.
 uint32_t nsarray(Core& c, const std::vector<uint32_t>& items) {
-  uint32_t obj = c.objc_new_object("NSArray", 12);
+  uint32_t obj = c.objc_new_object("NSArray", 16);
   uint32_t cap = std::max<uint32_t>((uint32_t)items.size(), 8);
   uint32_t buf = c.guest_alloc(cap * 4);
+  c.mem.fill(buf, 0, cap * 4);
   for (size_t i = 0; i < items.size(); i++) c.mem.write32(buf + (uint32_t)(i * 4), items[i]);
   c.mem.write32(obj + 4, (uint32_t)items.size());
   c.mem.write32(obj + 8, buf);
+  c.mem.write32(obj + 12, cap);
   return obj;
+}
+
+// Appends one element to an in-guest array and grows the data buffer when it is
+// full, the way a real CFMutableArray does.
+void nsarray_append(Core& c, uint32_t self, uint32_t value) {
+  uint32_t n = c.mem.read32(self + 4), buf = c.mem.read32(self + 8), cap = c.mem.read32(self + 12);
+  if (n >= cap) {
+    uint32_t ncap = cap < 8 ? 8 : cap * 2;
+    uint32_t nbuf = c.guest_alloc(ncap * 4);
+    c.mem.fill(nbuf, 0, ncap * 4);
+    for (uint32_t i = 0; i < n; i++) c.mem.write32(nbuf + i * 4, c.mem.read32(buf + i * 4));
+    c.mem.write32(self + 8, nbuf);
+    c.mem.write32(self + 12, ncap);
+    buf = nbuf;
+  }
+  c.mem.write32(buf + n * 4, value);
+  c.mem.write32(self + 4, n + 1);
 }
 
 // ---- view geometry helpers (HLE-created views keep their frame in the object)

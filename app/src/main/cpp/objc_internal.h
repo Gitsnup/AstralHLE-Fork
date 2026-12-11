@@ -24,6 +24,7 @@ uint32_t read_file_as_nsdata(Core& c, const std::string& gpath);
 uint32_t image_from_file(Core& c, const std::string& gpath);
 uint32_t cg_context(Core& c, uint32_t data, uint32_t w, uint32_t h, uint32_t bpr);
 uint32_t nsarray(Core& c, const std::vector<uint32_t>& items);
+void nsarray_append(Core& c, uint32_t self, uint32_t value);
 float fbits(uint32_t b);
 uint32_t b32(float f);
 void set_rect(Core& c, uint32_t obj, float x, float y, float w, float h);
