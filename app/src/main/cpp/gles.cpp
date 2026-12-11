@@ -139,7 +139,7 @@ static void put_pixel(GlCtx& g, int x, int y, uint32_t col) {
   uint32_t out = 0;
   for (int ch = 0; ch < 4; ch++) {
     int shift = (3 - ch) * 8;
-    uint32_t val = (((col >> shift) & 255) * (f1 >> shift) + ((dst >> shift) & 255) * (f2 >> shift)) / 255;
+    uint32_t val = (((col >> shift) & 255) * ((f1 >> shift) & 255) + ((dst >> shift) & 255) * ((f2 >> shift) & 255)) / 255;
     if (val > 255) val = 255;
     out |= val << shift;
   }

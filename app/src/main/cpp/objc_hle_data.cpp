@@ -167,7 +167,11 @@ void install_objc_hle_data(Fwd& F) {
   F["UIImage|imageOrientation"] = [](Core& c) { c.ret(0); };
   F["UIImage|CGImage"] = [](Core& c) { c.ret(c.cpu.r[0]); };
   F["UIImage|size"] = [](Core& c) {
-    uint32_t w = c.mem.read32(c.cpu.r[0] + 4), h = c.mem.read32(c.cpu.r[0] + 8);
+    // CGSize holds two floats. Writing the pixel counts as integers makes every
+    // sprite built from an image zero-sized, so the background never covers the
+    // old frame and moving sprites leave trails.
+    uint32_t w = c.float_to_bits((float)c.mem.read32(c.cpu.r[0] + 4));
+    uint32_t h = c.float_to_bits((float)c.mem.read32(c.cpu.r[0] + 8));
     if (c.objc_stret_dest) { c.mem.write32(c.objc_stret_dest, w); c.mem.write32(c.objc_stret_dest + 4, h); }
     else { c.cpu.r[0] = w; c.cpu.r[1] = h; }
   };
