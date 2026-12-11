@@ -121,6 +121,7 @@ int main(int argc, char** argv) {
   int shot2_frame = -1;
   uint64_t max_insns = 50000000ull;
   uint32_t frames = 300;
+  uint32_t fb_w = 0, fb_h = 0;   // --fb: compose at another size (quality test aid)
   std::vector<astral::Core::TouchEvent> touches;
   std::vector<std::string> watch;
   bool force_run = false;
@@ -149,6 +150,11 @@ int main(int argc, char** argv) {
       }
       continue;
     }
+    if (a == "--fb" && i + 1 < argc) {
+      int w = 0, h = 0;
+      if (sscanf(argv[++i], "%dx%d", &w, &h) == 2 && w > 0 && h > 0) { fb_w = (uint32_t)w; fb_h = (uint32_t)h; }
+      continue;
+    }
     if (a == "--frames" && i + 1 < argc) { frames = (uint32_t)atoi(argv[++i]); continue; }
     if (a == "--screenshot" && i + 1 < argc) { shot_path = argv[++i]; continue; }
     if (a == "--screenshot2" && i + 1 < argc) {
@@ -162,7 +168,7 @@ int main(int argc, char** argv) {
     if (a == "-h" || a == "--help") {
       fprintf(stderr, "usage: %s <game.ipa> [max_instructions] [--dir <extract_dir>] [--frames N] "
                       "[--touch frame,x,y] [--drag frame,x0,y0,x1,y1[,steps]] [--screenshot out.png] "
-                      "[--screenshot2 frame,out.png] "
+                      "[--screenshot2 frame,out.png] [--fb WxH] "
                       "[--watch-ivar name] [--force]\n", argv[0]);
       return 1;
     }
@@ -269,6 +275,7 @@ int main(int argc, char** argv) {
   core.touch_events = touches;
   core.watch_ivars = watch;
   core.runloop_frames = frames;
+  if (fb_w && fb_h) { core.ui_fb_w = fb_w; core.ui_fb_h = fb_h; }
   core.shot2_frame = shot2_frame;
   core.shot2_path = shot2_path;
   std::string report = core.run_report(exe_path, max_insns);

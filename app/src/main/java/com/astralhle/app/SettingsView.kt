@@ -131,9 +131,6 @@ class SettingsView(ctx: Context, private val onClose: () -> Unit) : FrameLayout(
         return row
     }
 
-    private fun checkRow(title: String, sub: String?, selected: Boolean, enabled: Boolean = true, click: () -> Unit): View =
-        baseRow(title, sub, if (selected) TextView(context).apply { text = "\u2713"; textSize = 18f; setTextColor(accent) } else null, click, !enabled)
-
     private fun switchRow(title: String, key: String, def: Boolean, rebuild: Boolean = false): View {
         val sw = Switch(context).apply {
             isChecked = Prefs.getBool(context, key, def)
@@ -166,50 +163,22 @@ class SettingsView(ctx: Context, private val onClose: () -> Unit) : FrameLayout(
         val keep = scroll.scrollY
         content.removeAllViews()
         val c = context
-        val dem = "Very demanding. Recommended for high-end devices only"
-        val sc = Prefs.scale(c)
-        header("QUALITY")
-        card(listOf(
-            checkRow("Original (default)", "The resolution the game ran at on the original iPhone", sc == 1) { Prefs.setInt(c, "scale", 1); build() },
-            checkRow("2x", null, sc == 2) { Prefs.setInt(c, "scale", 2); build() },
-            checkRow("3x", null, sc == 3) { Prefs.setInt(c, "scale", 3); build() },
-            checkRow("4x", dem, sc == 4) { Prefs.setInt(c, "scale", 4); build() },
-            checkRow("5x", dem, sc == 5) { Prefs.setInt(c, "scale", 5); build() }))
-        footnote("Higher values make games sharper but need a faster GPU and more memory.")
-
         header("DISPLAY")
         card(listOf(
             segRow("Display mode", listOf("Minimal", "Full"), if (Prefs.displayFull(c)) 1 else 0) { Prefs.setBool(c, "displayFull", it == 1) },
             switchRow("FPS counter", "fps", false),
-            segRow("Screen corner", listOf("Top left", "Top right", "Bottom right", "Bottom left"), Prefs.fpsCorner(c)) { Prefs.setInt(c, "fpsCorner", it) },
-            switchRow("Trace GL errors", "traceGl", false),
+            segRow("FPS counter corner", listOf("Top left", "Top right", "Bottom right", "Bottom left"), Prefs.fpsCorner(c)) { Prefs.setInt(c, "fpsCorner", it) },
             switchRow("Lock screen", "lockScreen", true)))
-        footnote("Minimal keeps the original iPhone aspect ratio. Full fills the whole screen. Trace GL errors writes OpenGL errors to the log for debugging.")
-
-        header("GRAPHICS")
-        val b = Prefs.backend(c); val vk = GpuPolicy.vulkanAvailable(c)
-        card(listOf(
-            checkRow("Auto (recommended)", "OpenGL ES on low-end devices, Vulkan on high-end devices", b == Backend.AUTO) { Prefs.setStr(c, "backend", "AUTO"); build() },
-            checkRow("OpenGL ES", null, b == Backend.OPENGL) { Prefs.setStr(c, "backend", "OPENGL"); build() },
-            checkRow("Vulkan", if (vk) null else "Not supported on this device", b == Backend.VULKAN, vk) {
-                if (vk) { Prefs.setStr(c, "backend", "VULKAN"); build() } else Toast.makeText(c, "Vulkan 1.1 is not available on this device", Toast.LENGTH_SHORT).show()
-            }))
-        footnote("Currently using: " + (if (GpuPolicy.resolve(c) == Backend.VULKAN) "Vulkan" else "OpenGL ES") + ".")
+        footnote("Minimal keeps the original iPhone screen shape. Full fills the phone screen. Display mode and the FPS counter apply the next time you start a game.")
 
         header("EMULATION")
-        card(listOf(
-            switchRow("Force run", "forceRun", true),
-            switchRow("Cheat Engine", "cheat", false),
-            switchRow("Network access", "network", false),
-            switchRow("Local Game Center sign-in", "localGc", false),
-            switchRow("Use analog sticks for tilt controls", "analogTilt", true)) + ramRows())
-        footnote("Force run keeps the game running when a call is not implemented yet. The call returns nil and the report lists it. RAM limit is how much memory the game's heap may use. The original iPhones had 128 to 512 MB. Auto picks a safe value for this phone.")
+        card(listOf(switchRow("Force run", "forceRun", true)) + ramRows())
+        footnote("Force run keeps the game running when it calls a function the core does not have yet. That call returns nil and the report lists it. RAM limit is the most memory the game may use; the original iPhones had 128 to 512 MB. Auto picks a safe value for this phone.")
 
         header("DEVICE")
         card(listOf(
-            valueRow("Device model", Options.deviceNames[Prefs.deviceIndex(c)]) { choose("Device model", Options.deviceNames, Prefs.deviceIndex(c)) { Prefs.setInt(c, "device", it) } },
-            valueRow("Language", Options.languages[Prefs.languageIndex(c)]) { choose("Language", Options.languages, Prefs.languageIndex(c)) { Prefs.setInt(c, "language", it) } }))
-        footnote("Games only show the languages they contain. If a language is missing in the game, it falls back to its default.")
+            valueRow("Device model", Options.deviceNames[Prefs.deviceIndex(c)]) { choose("Device model", Options.deviceNames, Prefs.deviceIndex(c)) { Prefs.setInt(c, "device", it) } }))
+        footnote("The game sees this model name when it asks the system what phone it is running on.")
 
         header("TIME & DATE")
         val auto = Prefs.getBool(c, "timeAuto", true)
@@ -218,7 +187,7 @@ class SettingsView(ctx: Context, private val onClose: () -> Unit) : FrameLayout(
             segRow("Time format", listOf("12-hour", "24-hour"), if (Clock.is24(c)) 1 else 0) { Prefs.setBool(c, "time24", it == 1) },
             baseRow("Set date & time", null, TextView(c).apply { text = Clock.fullText(c); textSize = 14f; setTextColor(if (auto) Color.argb(110, 255, 255, 255) else accent) },
                 { pickDateTime(auto) }, auto)))
-        footnote("This only changes the time shown inside AstralHLE. Your phone's real clock is not touched.")
+        footnote("This changes the clock on the AstralHLE home screen and lock screen. It does not change your phone's clock.")
 
         content.addView(TextView(c).apply {
             text = "AstralHLE"; setTextColor(Color.argb(210, 255, 255, 255)); textSize = 15f; typeface = Typeface.create("sans-serif-medium", Typeface.NORMAL); gravity = Gravity.CENTER

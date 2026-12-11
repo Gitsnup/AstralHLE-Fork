@@ -59,6 +59,10 @@ Stop Cpu::run(uint64_t max) {
   // instruction. run_report still reads the details after the run returns.
   mem->fault = false;
   uint64_t end = icount + max;
+  // Read the environment once, not on every instruction: getenv() in the inner
+  // loop costs more than the emulation itself.
+  static const char* const pc_trace = getenv("ASTRAL_PCTRACE");
+  static long tn = 0;
   while (icount < end) {
     uint32_t pc = r[15];
     if (pc >= TRAP_BASE && pc < TRAP_END) {
@@ -67,8 +71,7 @@ Stop Cpu::run(uint64_t max) {
       return Stop::Trap;
     }
     {
-      static const char* t = getenv("ASTRAL_PCTRACE");
-      static long tn = 0;
+      const char* t = pc_trace;
       if (t && tn < 6000) {
         uint32_t lo = 0, hi = 0xFFFFFFFFu;
         if (sscanf(t, "%x,%x", &lo, &hi) == 2 && pc >= lo && pc <= hi) {

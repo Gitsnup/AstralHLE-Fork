@@ -18,6 +18,10 @@ static std::string g_watch_buf;   // separate buffer for the state-write watch (
 // sample the watched outlets. The same body runs in the report (a fixed number
 // of frames) and in a live session (one frame per call from the app).
 bool Core::run_frame() {
+  // The app keeps this log for its report. Cap it: the state watch writes many
+  // lines, and a long session must not grow the log without limit.
+  const size_t kLogCap = 512u * 1024u;
+  auto note = [&](const std::string& s) { if (log.size() < kLogCap) log += s; };
   std::vector<uint32_t> timers = ns_timers;
   std::vector<uint32_t> keep;
   for (uint32_t t : timers) {
@@ -28,10 +32,10 @@ bool Core::run_frame() {
       char db[200]; snprintf(db, sizeof db, "\n[dbg] frame %u state=%u flag=%u sel='%s'", frames_run,
                              state_addr ? mem.read32(state_addr) : 0,
                              sound_flag_addr ? mem.read32(sound_flag_addr) : 0, sel.c_str());
-      log += db;
+      note(db);
     }
     objc_call(target, sel, { t });
-    if (g_watch_log && !g_watch_log->empty()) { log += *g_watch_log; g_watch_log->clear(); }
+    if (g_watch_log && !g_watch_log->empty()) { note(*g_watch_log); g_watch_log->clear(); }
     if (mem.read32(t + 20)) keep.push_back(t);   // repeats flag; one-shot timers are removed
     if (exited) break;
   }
@@ -48,7 +52,7 @@ bool Core::run_frame() {
   if (audio_queue_started && sound_flag_addr && (int)frames_run >= (int)audio_flag_delay
       && mem.read32(sound_flag_addr) == 0) {
     mem.write32(sound_flag_addr, 1);   // sound engine is up: let the game proceed past loading
-    log += "\n[dbg] sound flag set at frame " + std::to_string(frames_run);
+    note("\n[dbg] sound flag set at frame " + std::to_string(frames_run));
   }
   // Synthetic touches: a press can stay down for many frames, so the game can
   // drag. Each event carries a phase: 0 = down, 1 = move, 2 = up.
@@ -82,6 +86,10 @@ bool Core::run_frame() {
   }
   if (vc) {
     for (auto& e : evs) {
+      // Previous sample of the same finger. A new press starts still (no
+      // movement), a move reports where the finger was on the last frame.
+      touch_prev_x = touch_x; touch_prev_y = touch_y;
+      if (e.phase == 0) { touch_prev_x = e.x; touch_prev_y = e.y; touch_tap_count = 1; }
       touch_x = e.x; touch_y = e.y;
       touch_phase = e.phase == 0 ? 1 : e.phase == 1 ? 2 : 3;   // UITouchPhaseBegan/Moved/Ended
       uint32_t tx = objc_new_object("UITouch", 12);
@@ -96,7 +104,7 @@ bool Core::run_frame() {
       if (objc_responds_to(vcls, sel)) objc_call(vc, sel, { ts, ev });
       if (exited) break;
     }
-    log += "\n[dbg] touch events at frame " + std::to_string(frames_run) + " to " + vcls;
+    note("\n[dbg] touch events at frame " + std::to_string(frames_run) + " to " + vcls);
   }
   // sample watched outlets (ball, paddle) every 30 frames
   if ((frames_run % 30) == 0) {

@@ -85,12 +85,32 @@ class Core {
   bool audio_queue_started = false;          // AudioQueueStart seen; flag written a few frames later
   uint32_t float_to_bits(float f) const { uint32_t b; memcpy(&b, &f, 4); return b; }   // HLE helpers returning floats
   float touch_x = 160, touch_y = 240;        // touch location (points)
+  // Previous sample of the same finger. -[UITouch previousLocationInView:] reads
+  // it, and games use the difference to move a dragged object.
+  float touch_prev_x = 160, touch_prev_y = 240;
+  uint32_t touch_tap_count = 1;              // -[UITouch tapCount]
   bool touch_down = false;                   // a finger is on the screen now
   bool touch_down_pending = false;           // a press starts on the next frame
   bool touch_moved = false;                  // the finger moved since the last frame
   bool touch_up_pending = false;             // the press ends on the next frame
   int touch_phase = 0;                       // UITouch phase of the current event (1 began, 2 moved, 3 ended)
   uint32_t audio_flag_delay = 15;             // frames to wait after AudioQueueStart before signaling
+  // A message resolves once, then the (class, selector) pair is cached, like the
+  // method cache a real Objective-C runtime keeps. A cached message is one hash
+  // lookup and no string work, which is the main cost in a frame.
+  struct MethodHit {
+    enum Kind : uint8_t { kHle = 0, kGuest = 1, kNil = 2 };
+    uint8_t kind = kNil;
+    uint32_t imp = 0;          // guest IMP (Thumb bit kept) for kGuest
+    const HleFn* fn = nullptr; // HLE handler for kHle
+    std::string name;          // "Class|selector" for the report
+  };
+  std::unordered_map<uint64_t, MethodHit> method_cache_;   // (isa << 32) | selector
+  std::vector<const HleFn*> trap_fn_cache_;   // trap index -> C function (HLE)
+  std::vector<uint8_t> trap_fn_state_;        // 0 unknown, 1 found, 2 not implemented
+  // Picture blit maps (GL framebuffer -> UI framebuffer), rebuilt on size change.
+  std::vector<uint32_t> ui_blit_x_, ui_blit_y_;
+  uint32_t ui_blit_fb_w_ = 0, ui_blit_fb_h_ = 0, ui_blit_w_ = 0, ui_blit_h_ = 0;
   std::unordered_map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> objc_dicts;  // NSDictionary key/value pairs
   std::vector<std::string> recent_calls;    // last HLE calls (for the report)
   uint64_t hle_calls = 0;
@@ -164,10 +184,13 @@ class Core {
 
   // ---- helpers for HLE functions
   uint32_t arg(int i) { return i < 4 ? cpu.r[i] : mem.read32(cpu.r[13] + 4 * (i - 4)); }
+  // A live session (the Android app) runs until the player leaves the game: the
+  // boot budget must not end it, so frames keep coming after the boot cost.
+  bool live_session() const { return session_mode && session_ready; }
   // End of a nested run: never past the budget of the whole run.
   uint64_t budget_limit(uint64_t extra) const {
     uint64_t lim = cpu.icount + extra;
-    if (insn_budget && lim > insn_budget) lim = insn_budget;
+    if (insn_budget && !live_session() && lim > insn_budget) lim = insn_budget;
     return lim;
   }
   void ret(uint32_t v) { cpu.r[0] = v; }

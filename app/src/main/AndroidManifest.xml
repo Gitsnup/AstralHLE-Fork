@@ -2,7 +2,8 @@
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <uses-feature android:glEsVersion="0x00020000" android:required="true" />
-    <!-- Only used when "Network access" is switched on in Settings. -->
+    <!-- Games that call the network functions of the system. The core does not
+         implement those calls yet, so this permission is not used at the moment. -->
     <uses-permission android:name="android.permission.INTERNET" />
 
     <application

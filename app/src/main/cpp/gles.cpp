@@ -197,46 +197,124 @@ static void shade(GlCtx& g, Vtx& p, const GlTexture* tex) {
   (void)tex;
 }
 
+// Exact integer divide by 255 (for values up to 65535).
+static inline uint32_t div255(uint32_t v) { v += 1; return (v + (v >> 8)) >> 8; }
+
+// Nearest and linear texture reads in integer math. The triangle filler below
+// runs this once per pixel, so it must not allocate, divide or loop.
+static inline int wrap_texel(int v, int max, bool rep) {
+  if (!rep) return v < 0 ? 0 : v >= max ? max - 1 : v;
+  int m = v % max;
+  return m < 0 ? m + max : m;
+}
+static inline uint32_t sample_fast(const GlTexture& t, float u, float v, bool linear, bool rs, bool rt) {
+  const int tw = (int)t.w, th = (int)t.h;
+  float fx = u * tw - 0.5f, fy = v * th - 0.5f;
+  int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+  if (!linear) return t.px[(size_t)wrap_texel(y0, th, rt) * tw + wrap_texel(x0, tw, rs)];
+  // 8-bit weights per axis; the 4 texels are mixed without any division.
+  int tx = (int)((fx - x0) * 255.0f), ty = (int)((fy - y0) * 255.0f);
+  if (tx < 0) tx = 0; else if (tx > 255) tx = 255;
+  if (ty < 0) ty = 0; else if (ty > 255) ty = 255;
+  int x1 = wrap_texel(x0 + 1, tw, rs), y1 = wrap_texel(y0 + 1, th, rt);
+  x0 = wrap_texel(x0, tw, rs); y0 = wrap_texel(y0, th, rt);
+  const uint32_t c00 = t.px[(size_t)y0 * tw + x0], c10 = t.px[(size_t)y0 * tw + x1];
+  const uint32_t c01 = t.px[(size_t)y1 * tw + x0], c11 = t.px[(size_t)y1 * tw + x1];
+  const int w00 = (255 - tx) * (255 - ty), w10 = tx * (255 - ty);
+  const int w01 = (255 - tx) * ty, w11 = tx * ty;
+  uint32_t out = 0;
+  for (int ch = 0; ch < 4; ch++) {
+    int shift = (3 - ch) * 8;
+    uint32_t val = (uint32_t)((((c00 >> shift) & 255) * w00 + ((c10 >> shift) & 255) * w10 +
+                               ((c01 >> shift) & 255) * w01 + ((c11 >> shift) & 255) * w11 + 32512) / 65025);
+    if (val > 255) val = 255;
+    out |= val << shift;
+  }
+  return out;
+}
+
 static void fill_tri(GlCtx& g, Vtx a, Vtx b, Vtx c, const GlTexture* tex) {
   if (a.w == 0 || b.w == 0 || c.w == 0) return;
   float minx = fminf(a.x, fminf(b.x, c.x)), maxx = fmaxf(a.x, fmaxf(b.x, c.x));
   float miny = fminf(a.y, fminf(b.y, c.y)), maxy = fmaxf(a.y, fmaxf(b.y, c.y));
   if (maxx - minx > 4000 || maxy - miny > 4000) return;
-  int x0 = (int)floorf(minx), x1 = (int)ceilf(maxx), y0 = (int)floorf(miny), y1 = (int)ceilf(maxy);
   float denom = (b.y - c.y) * (a.x - c.x) + (c.x - b.x) * (a.y - c.y);
   if (fabsf(denom) < 1e-6f) return;
-  for (int y = y0; y <= y1; y++)
-    for (int x = x0; x <= x1; x++) {
-      float px = x + 0.5f, py = y + 0.5f;
-      float l0 = ((b.y - c.y) * (px - c.x) + (c.x - b.x) * (py - c.y)) / denom;
-      float l1 = ((c.y - a.y) * (px - c.x) + (a.x - c.x) * (py - c.y)) / denom;
+  int x0 = (int)floorf(minx), x1 = (int)ceilf(maxx), y0 = (int)floorf(miny), y1 = (int)ceilf(maxy);
+  // Clip to the picture and the scissor box once, not for every pixel.
+  if (x0 < 0) x0 = 0;
+  if (y0 < 0) y0 = 0;
+  if (x1 > (int)g.fb_w - 1) x1 = (int)g.fb_w - 1;
+  if (y1 > (int)g.fb_h - 1) y1 = (int)g.fb_h - 1;
+  if (g.scissor) {
+    int sx = g.scissor_box[0], sy = (int)g.fb_h - (int)g.scissor_box[1] - (int)g.scissor_box[3];
+    if (x0 < sx) x0 = sx;
+    if (y0 < sy) y0 = sy;
+    if (x1 > sx + (int)g.scissor_box[2] - 1) x1 = sx + (int)g.scissor_box[2] - 1;
+    if (y1 > sy + (int)g.scissor_box[3] - 1) y1 = sy + (int)g.scissor_box[3] - 1;
+  }
+  if (x0 > x1 || y0 > y1) return;
+  const float inv = 1.0f / denom;
+  // l0 and l1 are affine in x and y: step them along the row instead of
+  // dividing for every pixel.
+  const float l0x = (b.y - c.y) * inv, l0y = (c.x - b.x) * inv;
+  const float l1x = (c.y - a.y) * inv, l1y = (a.x - c.x) * inv;
+  // Most sprites use one colour for all three vertices: skip the colour lerp.
+  const bool uniform = fabsf(a.r - b.r) + fabsf(a.g - b.g) + fabsf(a.b - b.b) + fabsf(a.a - b.a) < 1e-4f &&
+                       fabsf(a.r - c.r) + fabsf(a.g - c.g) + fabsf(a.b - c.b) + fabsf(a.a - c.a) < 1e-4f;
+  const float fr = a.r, fg = a.g, fb = a.b, fa = a.a;   // one colour for all three vertices
+  const bool linear = g.tex_mag == 0x2601;
+  const bool rs = g.tex_wrap_s == 0x2901, rt = g.tex_wrap_t == 0x2901;
+  const bool replace = g.tex_env_mode == 0x2100;
+  const bool std_blend = g.blend && g.blend_src == 0x302 && g.blend_dst == 0x303;
+  const GlTexture* t = tex;
+  for (int y = y0; y <= y1; y++) {
+    float l0 = l0x * (x0 + 0.5f - c.x) + l0y * (y + 0.5f - c.y);
+    float l1 = l1x * (x0 + 0.5f - c.x) + l1y * (y + 0.5f - c.y);
+    uint32_t* row = g.fb.data() + (size_t)y * g.fb_w;
+    for (int x = x0; x <= x1; x++, l0 += l0x, l1 += l1x) {
       float l2 = 1 - l0 - l1;
       if (l0 < -0.001f || l1 < -0.001f || l2 < -0.001f) continue;
       float u = a.u * l0 + b.u * l1 + c.u * l2, v = a.v * l0 + b.v * l1 + c.v * l2;
-      float cr = a.r * l0 + b.r * l1 + c.r * l2, cg = a.g * l0 + b.g * l1 + c.g * l2;
-      float cb = a.b * l0 + b.b * l1 + c.b * l2, ca = a.a * l0 + b.a * l1 + c.a * l2;
+      float cr, cg, cb, ca;
+      if (uniform) { cr = fr; cg = fg; cb = fb; ca = fa; }
+      else {
+        cr = a.r * l0 + b.r * l1 + c.r * l2; cg = a.g * l0 + b.g * l1 + c.g * l2;
+        cb = a.b * l0 + b.b * l1 + c.b * l2; ca = a.a * l0 + b.a * l1 + c.a * l2;
+      }
       uint32_t col = 0xFF000000u;
-      if (tex) {
-        uint32_t tc = sample_tex(*tex, u, v, g.tex_mag == 0x2601, g.tex_wrap_s == 0x2901, g.tex_wrap_t == 0x2901);
-        if (g.tex_env_mode == 0x2100) {
+      if (t) {
+        uint32_t tc = sample_fast(*t, u, v, linear, rs, rt);
+        if (replace) {
           col = tc;
         } else {  // GL_MODULATE (default)
-          uint32_t out = 0;
-          for (int ch = 0; ch < 4; ch++) {
-            int shift = (3 - ch) * 8;
-            uint32_t val = (uint32_t)((((tc >> shift) & 255) * (uint32_t)(cr * 255) / 255) + 0.5f);
-            if (val > 255) val = 255;
-            out |= val << shift;
-          }
-          col = out;
+          uint32_t mr = (uint32_t)(cr * 255), mg = (uint32_t)(cg * 255), mb = (uint32_t)(cb * 255);
+          uint32_t r = div255(((tc >> 16) & 255) * mr), gg = div255(((tc >> 8) & 255) * mg);
+          uint32_t bb = div255((tc & 255) * mb);
+          col = (r << 16) | (gg << 8) | bb;
         }
         float ta = ((tc >> 24) & 255) / 255.0f;
         cr *= ta; cg *= ta; cb *= ta; ca *= ta;
         col &= 0x00FFFFFF;
       }
       col |= ((uint32_t)(ca * 255 + 0.5f) << 24);
-      put_pixel(g, x, y, col);
+      uint32_t& dst = row[x];
+      if (!g.blend) { dst = col; continue; }
+      if (std_blend) {
+        uint32_t sa = col >> 24;
+        if (!sa) continue;
+        if (sa == 255) { dst = col; continue; }
+        uint32_t iv = 255 - sa;
+        uint32_t r = div255(((col >> 16) & 255) * sa + ((dst >> 16) & 255) * iv);
+        uint32_t gg = div255(((col >> 8) & 255) * sa + ((dst >> 8) & 255) * iv);
+        uint32_t bb = div255((col & 255) * sa + (dst & 255) * iv);
+        uint32_t aa = div255(sa * sa + (dst >> 24) * iv);
+        dst = (aa << 24) | (r << 16) | (gg << 8) | bb;
+        continue;
+      }
+      put_pixel(g, x, y, col);   // the rarer blend modes keep the general path
     }
+  }
 }
 
 static void draw_mode(GlCtx& g, int mode, std::vector<Vtx>& vs) {

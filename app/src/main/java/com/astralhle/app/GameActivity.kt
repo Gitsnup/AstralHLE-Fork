@@ -35,6 +35,7 @@ class GameActivity : Activity() {
     private var lastTs = System.nanoTime()
     private var button: FloatingButton? = null
     private var menu: GlassLabel? = null
+    private var menuShot: GlassLabel? = null
     @Volatile private var closing = false
     private var fullReport = ""
     private val smooth = PathInterpolator(0.2f, 0f, 0f, 1f)
@@ -43,7 +44,6 @@ class GameActivity : Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         val id = intent.getStringExtra("id"); val name = intent.getStringExtra("name") ?: "Game"
-        val scale = Prefs.scale(this); val backend = GpuPolicy.resolve(this)
         val game = Library.find(this, id)
         val portrait = game?.let { Library.orientationOf(this, it) } ?: true   // iOS games are portrait unless the IPA says otherwise
         requestedOrientation = if (portrait) ActivityInfo.SCREEN_ORIENTATION_PORTRAIT else ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
@@ -123,21 +123,27 @@ class GameActivity : Activity() {
                         val w = AstralCore.sessionWidth()
                         val h = AstralCore.sessionHeight()
                         val px = IntArray(w * h)
-                        var first = true
+                        var shown = false
+                        // One frame: run the core, copy the picture, show it. A Bitmap may be
+                        // changed and invalidated from this thread, so the loop does not wait
+                        // for the UI thread on every frame (that wait caused the stutter).
                         while (!closing) {
-                            val ok = synchronized(nativeLock) { AstralCore.sessionStep() }
+                            val t0 = System.nanoTime()
+                            val ok = synchronized(nativeLock) { AstralCore.sessionStep() && AstralCore.sessionFrame(px) }
                             if (!ok) break
-                            synchronized(nativeLock) { AstralCore.sessionFrame(px) }
-                            runOnUiThread {
-                                if (first) {
-                                    first = false
+                            if (!shown) {
+                                shown = true
+                                runOnUiThread {
                                     gameView.setSize(w, h)
                                     surface.visibility = View.GONE
                                     reportPanel.visibility = View.GONE
                                 }
-                                synchronized(nativeLock) { gameView.drawPixels(px) }
                             }
-                            Thread.sleep(16)
+                            gameView.drawPixels(px)
+                            // Keep about 60 frames a second; do not add a full 16 ms on top
+                            // of a slow frame.
+                            val spentMs = (System.nanoTime() - t0) / 1_000_000L
+                            if (spentMs < 16) Thread.sleep(16 - spentMs)
                         }
                         AstralCore.sessionReport()
                     }
@@ -166,7 +172,7 @@ class GameActivity : Activity() {
                 draws > 0 -> "Next step: check the picture against the original game."
                 else -> "Next step: tap the picture to start the game."
             }
-            val note = "\nResolution: ${baseW * scale} x ${baseH * scale}, graphics: " + (if (backend == Backend.VULKAN) "Vulkan selected" else "OpenGL ES 2.0") + " (the core composes the picture in software)" +
+            val note = "\nResolution: $baseW x $baseH, graphics: OpenGL ES 2.0 (the core draws the picture itself)" +
                 "\n$next"
             val full = "$name\n\nCore report ($status):\n\n$text$note"
             try { File(filesDir, "last_report.txt").writeText(full) } catch (e: Exception) { }
@@ -204,23 +210,45 @@ class GameActivity : Activity() {
     private fun showMenu() {
         val b = button ?: return
         val m = GlassLabel(this, "Close app") { closeApp() }
-        menu = m
-        stage.addView(m, FrameLayout.LayoutParams((130 * dens).toInt(), (44 * dens).toInt()))
-        positionMenu(); m.alpha = 0f; m.scaleX = 0.8f; m.scaleY = 0.8f
-        m.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200).setInterpolator(smooth).start()
+        val s = GlassLabel(this, "Capture") { capture() }
+        menu = m; menuShot = s
+        val size = FrameLayout.LayoutParams((130 * dens).toInt(), (44 * dens).toInt())
+        stage.addView(m, size)
+        stage.addView(s, FrameLayout.LayoutParams(size.width, size.height))
+        positionMenu()
+        for (v in listOf(m, s)) {
+            v.alpha = 0f; v.scaleX = 0.8f; v.scaleY = 0.8f
+            v.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(200).setInterpolator(smooth).start()
+        }
         b.bringToFront()
     }
 
     private fun positionMenu() {
         val b = button ?: return; val m = menu ?: return
-        val mw = (130 * dens); val gap = 10 * dens
+        val mw = 130 * dens; val gap = 10 * dens; val h = 44 * dens
         m.x = if (b.x + b.width / 2f > stage.width / 2f) b.x - mw - gap else b.x + b.width + gap
-        m.y = b.y + (b.height - 44 * dens) / 2f
+        m.y = (b.y + (b.height - h) / 2f).coerceIn(0f, (stage.height - h).coerceAtLeast(0f))
+        val s = menuShot ?: return
+        s.x = m.x
+        val above = m.y - h - gap
+        s.y = if (above >= 0f) above else (m.y + h + gap).coerceAtMost((stage.height - h).coerceAtLeast(0f))
+    }
+
+    /** Saves the game picture only, with no buttons or report in it. */
+    private fun capture() {
+        hideMenu()
+        val pic = gameView.snapshot()
+        if (pic == null) { Toast.makeText(this, "No picture yet", Toast.LENGTH_SHORT).show(); return }
+        Toast.makeText(this, Shots.save(this, pic), Toast.LENGTH_LONG).show()
     }
 
     private fun hideMenu() {
-        val m = menu ?: return; menu = null
-        m.animate().alpha(0f).scaleX(0.8f).scaleY(0.8f).setDuration(140).withEndAction { stage.removeView(m) }.start()
+        val m = menu; val s = menuShot
+        menu = null; menuShot = null
+        if (m == null && s == null) return
+        for (v in listOfNotNull(m, s)) {
+            v.animate().alpha(0f).scaleX(0.8f).scaleY(0.8f).setDuration(140).withEndAction { stage.removeView(v) }.start()
+        }
     }
 
     private fun closeApp() {

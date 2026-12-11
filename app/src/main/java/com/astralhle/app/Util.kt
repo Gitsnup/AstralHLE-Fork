@@ -1,12 +1,17 @@
 package com.astralhle.app
 
 import android.app.ActivityManager
+import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
 import android.content.pm.PackageManager
 import android.os.Build
 import android.os.BatteryManager
+import android.os.Environment
+import android.provider.MediaStore
+import java.io.File
+import java.io.FileOutputStream
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -89,6 +94,40 @@ object Clock {
     fun timeText(c: Context): String = SimpleDateFormat(if (is24(c)) "HH:mm" else "h:mm", Locale.getDefault()).format(Date(now(c)))
     fun dateText(c: Context): String = SimpleDateFormat("EEEE, d MMMM", Locale.getDefault()).format(Date(now(c)))
     fun fullText(c: Context): String = SimpleDateFormat(if (is24(c)) "d MMM yyyy, HH:mm" else "d MMM yyyy, h:mm a", Locale.getDefault()).format(Date(now(c)))
+}
+
+/** Saves a capture of the emulator picture (no app controls in it) as a PNG. */
+object Shots {
+    fun save(c: Context, bmp: android.graphics.Bitmap): String {
+        val name = "AstralHLE-" + SimpleDateFormat("yyyyMMdd-HHmmss", Locale.US).format(Date()) + ".png"
+        // Android 10 and newer: write into the gallery without any permission.
+        if (Build.VERSION.SDK_INT >= 29) {
+            try {
+                val info = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, name)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/AstralHLE")
+                }
+                val uri = c.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, info)
+                if (uri != null) {
+                    c.contentResolver.openOutputStream(uri)?.use { out -> bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out) }
+                    return "Saved to Pictures/AstralHLE"
+                }
+            } catch (t: Throwable) {
+                // fall through to the app folder
+            }
+        }
+        // Older Android, or the gallery refused: keep it in the app's own folder.
+        return try {
+            val dir = File(c.getExternalFilesDir(Environment.DIRECTORY_PICTURES) ?: c.filesDir, "captures")
+            if (!dir.exists()) dir.mkdirs()
+            val f = File(dir, name)
+            FileOutputStream(f).use { out -> bmp.compress(android.graphics.Bitmap.CompressFormat.PNG, 100, out) }
+            "Saved to " + f.absolutePath
+        } catch (t: Throwable) {
+            "Could not save the picture"
+        }
+    }
 }
 
 object BatteryInfo {

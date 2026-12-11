@@ -120,7 +120,7 @@ class GlassLabel(ctx: Context, private val text: String, private val onClick: ()
 
 /** Shows the core's own picture (the UIKit view tree) and sends touches back to the game. */
 class GameView(ctx: Context) : View(ctx) {
-    private var bmp: Bitmap? = null
+    @Volatile private var bmp: Bitmap? = null
     private var gw = 0
     private var gh = 0
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
@@ -140,7 +140,15 @@ class GameView(ctx: Context) : View(ctx) {
         val b = bmp ?: return
         if (src.size < gw * gh) return
         synchronized(b) { b.setPixels(src, 0, gw, 0, 0, gw, gh) }
-        invalidate()
+        // The game loop calls this from its own thread, so ask for a repaint the
+        // thread-safe way.
+        postInvalidateOnAnimation()
+    }
+
+    /** A copy of the current game picture, with none of the app's controls in it. */
+    fun snapshot(): Bitmap? {
+        val b = bmp ?: return null
+        synchronized(b) { return b.copy(Bitmap.Config.ARGB_8888, false) }
     }
 
     private fun fit(): RectF {

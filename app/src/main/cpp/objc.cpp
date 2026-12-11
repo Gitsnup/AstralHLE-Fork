@@ -204,6 +204,35 @@ bool Core::objc_responds_to(const std::string& cls, const std::string& sel) {
 }
 
 int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
+  // Fast path: a message that was resolved before costs one hash lookup. The
+  // selector string and the class-chain walk only run the first time.
+  const uint32_t isa = self ? mem.read32(self) : 0;
+  const uint64_t ckey = ((uint64_t)isa << 32) | sel_ptr;
+  const bool cacheable = !super_start && isa && sel_ptr;
+  if (cacheable) {
+    auto hit = method_cache_.find(ckey);
+    if (hit != method_cache_.end()) {
+      MethodHit& h = hit->second;
+      if (h.kind == MethodHit::kHle) {
+        hle_calls++;
+        if (!session_ready) { recent_calls.push_back(h.name); if (recent_calls.size() > 24) recent_calls.erase(recent_calls.begin()); }
+        cpu.r[0] = self;   // stret calls put the return buffer in r0; handlers use r0 as self
+        h.fn->operator()(*this);
+        return exited ? 0 : 1;
+      }
+      if (h.kind == MethodHit::kGuest) {
+        hle_calls++;
+        if (!session_ready) { recent_calls.push_back(h.name); if (recent_calls.size() > 24) recent_calls.erase(recent_calls.begin()); }
+        cpu.thumb = h.imp & 1;
+        cpu.r[15] = h.imp & ~1u;
+        return 2;
+      }
+      // kNil: an unimplemented message that was already reported once
+      if (objc_stret_dest) for (int i = 0; i < 4; i++) mem.write32(objc_stret_dest + i * 4, 0);
+      cpu.r[0] = 0;
+      return 1;
+    }
+  }
   std::string sel = mem.cstring(sel_ptr, 200);
   if (sel.empty()) {
     if (force_run) { cpu.r[0] = 0; return 1; }
@@ -233,7 +262,8 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
 
   if (objc_trace.size() < 3000) objc_trace.push_back((super_start ? "super:" : "") + cls + "|" + sel);
   // ASTRAL_MSGS=1 prints each distinct class|selector once, with its arguments.
-  if (getenv("ASTRAL_MSGS")) {
+  static const bool env_msgs = getenv("ASTRAL_MSGS") != nullptr;
+  if (env_msgs) {
     static std::set<std::string> seen;
     std::string key = cls + "|" + sel;
     if (seen.insert(key).second)
@@ -246,6 +276,7 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
     if (c.empty()) break;
     auto hm = objc_methods.find(c + "|" + sel);
     if (hm != objc_methods.end()) {
+      if (cacheable) { MethodHit& h = method_cache_[ckey]; h.kind = MethodHit::kHle; h.imp = 0; h.fn = &hm->second; h.name = c + "|" + sel; }
       hle_calls++;
       recent_calls.push_back(c + "|" + sel);
       if (recent_calls.size() > 24) recent_calls.erase(recent_calls.begin());
@@ -257,6 +288,7 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
     if (gc != objc_classes.end()) {
       auto gm = gc->second.guest_methods.find(sel);
       if (gm != gc->second.guest_methods.end()) {
+        if (cacheable) { MethodHit& h = method_cache_[ckey]; h.kind = MethodHit::kGuest; h.imp = gm->second; h.fn = nullptr; h.name = c + "|" + sel + " (guest)"; }
         hle_calls++;
         recent_calls.push_back(c + "|" + sel + " (guest)");
         if (recent_calls.size() > 24) recent_calls.erase(recent_calls.begin());
@@ -301,6 +333,7 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   // Force run: log the miss and keep going with nil, with no cap, so the game
   // runs even when it uses calls that are not implemented yet.
   if (force_run) {
+    if (cacheable) { MethodHit& h = method_cache_[ckey]; h.kind = MethodHit::kNil; h.imp = 0; h.fn = nullptr; h.name.clear(); }
     if (objc_stret_dest) for (int i = 0; i < 4; i++) mem.write32(objc_stret_dest + i * 4, 0);
     cpu.r[0] = 0;
     return 1;

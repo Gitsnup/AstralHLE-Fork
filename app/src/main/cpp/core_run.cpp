@@ -29,7 +29,9 @@ bool Core::dispatch_trap() {
   uint32_t id = cpu.trap_index;
   if (id == 0 || id >= trap_names_.size()) { stop_reason = "jump to invalid trap address " + hex(cpu.r[15]); return false; }
   const std::string& name = trap_names_[id];
-  if (getenv("ASTRAL_TRACE") && objc_trace.size() < 3000) objc_trace.push_back("(imp) " + name);
+  // The environment does not change during a run: read it once, not per call.
+  static const bool env_trace = getenv("ASTRAL_TRACE") != nullptr;
+  if (env_trace && objc_trace.size() < 3000) objc_trace.push_back("(imp) " + name);
   if (name.rfind("_objc_msgSend", 0) == 0) {
     bool stret = name.find("_stret") != std::string::npos;
     bool sup = name.find("Super") != std::string::npos;
@@ -43,7 +45,7 @@ bool Core::dispatch_trap() {
     else              { self = cpu.r[0]; sel = cpu.r[1]; }
     // objc_msgSendSuper2 passes the receiver's own class; lookup starts at its superclass.
     if (super2 && start) start = objc_superclass(start);
-    if (getenv("ASTRAL_TRACE") && objc_trace.size() < 3000) objc_trace.push_back("sel:" + mem.cstring(sel, 80));
+    if (env_trace && objc_trace.size() < 3000) objc_trace.push_back("sel:" + mem.cstring(sel, 80));
     int r = objc_send(self, sel, start);
     if (r == 0 || exited) return false;
     if (r == 2) return true;   // jumped into a guest IMP: run it, lr still points at the caller
@@ -51,11 +53,25 @@ bool Core::dispatch_trap() {
     cpu.return_from_trap();
     return true;
   }
-  auto it = fns.find(name);
+  // One cache entry per trap: a C call then costs a vector index, not a string
+  // hash. The table never changes after the HLE install, so the pointer is safe.
+  if (trap_fn_state_.size() < trap_names_.size()) {
+    trap_fn_state_.resize(trap_names_.size(), 0);
+    trap_fn_cache_.resize(trap_names_.size(), nullptr);
+  }
+  if (trap_fn_state_[id] == 0) {
+    auto it = fns.find(name);
+    if (it != fns.end()) { trap_fn_cache_[id] = &it->second; trap_fn_state_[id] = 1; }
+    else trap_fn_state_[id] = 2;
+  }
   hle_calls++;
-  recent_calls.push_back(name); if (recent_calls.size() > 24) recent_calls.erase(recent_calls.begin());
-  last_imp = name;
-  if (it == fns.end()) {
+  // The last-call list is for the boot report only: a live session must not pay
+  // for a string copy on every call.
+  if (!session_ready) {
+    recent_calls.push_back(name); if (recent_calls.size() > 24) recent_calls.erase(recent_calls.begin());
+  }
+  if (last_imp != name) last_imp = name;
+  if (trap_fn_state_[id] == 2) {
     stop_pc = cpu.r[14] & ~1u;
     stop_import = name;
     bool known = std::find(objc_missed.begin(), objc_missed.end(), "(import) " + name) != objc_missed.end();
@@ -72,7 +88,7 @@ bool Core::dispatch_trap() {
                   (sym.empty() ? "" : " in " + sym) + ")";
     return false;
   }
-  it->second(*this);
+  (*trap_fn_cache_[id])(*this);
   if (exited) return false;
   if (stop_after_hle) { stop_after_hle = false; return false; }
   cpu.return_from_trap();
@@ -85,7 +101,9 @@ Stop Core::pump(uint64_t limit) {
   uint64_t next_report = 0;
   while (true) {
     if (cpu.icount >= limit) {
-      if (insn_budget && cpu.icount >= insn_budget && !exited) {
+      // The budget covers the boot only. A live session must keep running after
+      // it, or the game stops by itself a few seconds after it starts.
+      if (insn_budget && cpu.icount >= insn_budget && !exited && !live_session()) {
         exited = true;
         if (stop_reason.empty()) stop_reason = "instruction budget reached";
       }
@@ -249,7 +267,8 @@ std::string Core::session_report() {
 float Core::oargf(int i) {
   float f = bits_to_float(oarg(i));
   // ASTRAL_NAN=1 names the calls that hand the HLE a NaN or infinite float.
-  if (getenv("ASTRAL_NAN") && (std::isnan(f) || std::isinf(f)))
+  static const bool env_nan = getenv("ASTRAL_NAN") != nullptr;
+  if (env_nan && (std::isnan(f) || std::isinf(f)))
     log += "\n[NaN] float arg " + std::to_string(i) + " in " + (recent_calls.empty() ? std::string("?") : recent_calls.back());
   return f;
 }

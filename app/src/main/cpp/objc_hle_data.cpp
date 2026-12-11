@@ -110,6 +110,17 @@ void install_objc_hle_data(Fwd& F) {
       c.cpu.r[1] = c.float_to_bits(c.touch_y);
     }
   };
+  // The same CGPoint shape as -locationInView:, with the previous sample.
+  F["UITouch|previousLocationInView:"] = [](Core& c) {
+    if (c.objc_stret_dest) {
+      c.mem.write32(c.objc_stret_dest, c.float_to_bits(c.touch_prev_x));
+      c.mem.write32(c.objc_stret_dest + 4, c.float_to_bits(c.touch_prev_y));
+    } else {
+      c.cpu.r[0] = c.float_to_bits(c.touch_prev_x);
+      c.cpu.r[1] = c.float_to_bits(c.touch_prev_y);
+    }
+  };
+  F["UITouch|tapCount"] = [](Core& c) { c.ret(c.touch_tap_count); };
   F["UITouch|view"] = [](Core& c) { c.ret(c.ui_delegate); };
   F["UITouch|timestamp"] = [](Core& c) { c.ret(0); };
   F["UITouch|phase"] = [](Core& c) { c.ret((uint32_t)c.touch_phase); };
