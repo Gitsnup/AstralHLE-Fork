@@ -117,7 +117,8 @@ bool is_macho(const std::vector<uint8_t>& b) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string ipa, extract_dir, shot_path;
+  std::string ipa, extract_dir, shot_path, shot2_path;
+  int shot2_frame = -1;
   uint64_t max_insns = 50000000ull;
   uint32_t frames = 300;
   std::vector<astral::Core::TouchEvent> touches;
@@ -128,16 +129,41 @@ int main(int argc, char** argv) {
     if (a == "--dir" && i + 1 < argc) { extract_dir = argv[++i]; continue; }
     if (a == "--touch" && i + 1 < argc) {
       int f = -1; float x = 160, y = 240;
-      if (sscanf(argv[++i], "%d,%f,%f", &f, &x, &y) >= 1 && f >= 0) touches.push_back({(uint32_t)f, x, y});
+      if (sscanf(argv[++i], "%d,%f,%f", &f, &x, &y) >= 1 && f >= 0) {
+        touches.push_back({(uint32_t)f, x, y, 0});   // a tap: down, move and up in one frame
+        touches.push_back({(uint32_t)f, x, y, 1});
+        touches.push_back({(uint32_t)f, x, y, 2});
+      }
+      continue;
+    }
+    if (a == "--drag" && i + 1 < argc) {
+      int f = -1, steps = 8; float x0 = 160, y0 = 240, x1 = 160, y1 = 240;
+      if (sscanf(argv[++i], "%d,%f,%f,%f,%f,%d", &f, &x0, &y0, &x1, &y1, &steps) >= 5 && f >= 0) {
+        if (steps < 1) steps = 1;
+        touches.push_back({(uint32_t)f, x0, y0, 0});
+        for (int s = 1; s <= steps; s++) {
+          float t = (float)s / steps;
+          touches.push_back({(uint32_t)(f + s), x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, 1});
+        }
+        touches.push_back({(uint32_t)(f + steps + 1), x1, y1, 2});
+      }
       continue;
     }
     if (a == "--frames" && i + 1 < argc) { frames = (uint32_t)atoi(argv[++i]); continue; }
     if (a == "--screenshot" && i + 1 < argc) { shot_path = argv[++i]; continue; }
+    if (a == "--screenshot2" && i + 1 < argc) {
+      std::string v = argv[++i];
+      size_t comma = v.find(',');
+      if (comma != std::string::npos) { shot2_frame = atoi(v.substr(0, comma).c_str()); shot2_path = v.substr(comma + 1); }
+      continue;
+    }
     if (a == "--watch-ivar" && i + 1 < argc) { watch.push_back(argv[++i]); continue; }
     if (a == "--force") { force_run = true; continue; }
     if (a == "-h" || a == "--help") {
       fprintf(stderr, "usage: %s <game.ipa> [max_instructions] [--dir <extract_dir>] [--frames N] "
-                      "[--touch frame,x,y] [--screenshot out.png] [--watch-ivar name] [--force]\n", argv[0]);
+                      "[--touch frame,x,y] [--drag frame,x0,y0,x1,y1[,steps]] [--screenshot out.png] "
+                      "[--screenshot2 frame,out.png] "
+                      "[--watch-ivar name] [--force]\n", argv[0]);
       return 1;
     }
     if (ipa.empty()) ipa = a;
@@ -243,6 +269,8 @@ int main(int argc, char** argv) {
   core.touch_events = touches;
   core.watch_ivars = watch;
   core.runloop_frames = frames;
+  core.shot2_frame = shot2_frame;
+  core.shot2_path = shot2_path;
   std::string report = core.run_report(exe_path, max_insns);
   fputs(report.c_str(), stdout);
 

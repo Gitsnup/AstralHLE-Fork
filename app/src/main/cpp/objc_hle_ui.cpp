@@ -40,17 +40,24 @@ bool Core::run_frame() {
     if (gl_dump_png(*this, shot_path.c_str())) log += "\n[screenshot] wrote " + shot_path + " at frame " + std::to_string(frames_run);
     else log += "\n[screenshot] FAILED writing " + shot_path;
   }
+  if (shot2_frame >= 0 && (int)frames_run == shot2_frame) {
+    if (save_ui_png(shot2_path)) log += "\n[screenshot] wrote " + shot2_path + " at frame " + std::to_string(frames_run);
+    else log += "\n[screenshot] FAILED writing " + shot2_path;
+  }
   frames_run++;
   if (audio_queue_started && sound_flag_addr && (int)frames_run >= (int)audio_flag_delay
       && mem.read32(sound_flag_addr) == 0) {
     mem.write32(sound_flag_addr, 1);   // sound engine is up: let the game proceed past loading
     log += "\n[dbg] sound flag set at frame " + std::to_string(frames_run);
   }
-  // synthetic touches: build NSSet{UITouch} and deliver began/ended to the view
-  bool do_touch = (touch_frame >= 0 && (int)frames_run == touch_frame);
-  float tpx = touch_x, tpy = touch_y;
+  // Synthetic touches: a press can stay down for many frames, so the game can
+  // drag. Each event carries a phase: 0 = down, 1 = move, 2 = up.
+  std::vector<TouchEvent> evs;
   for (auto& ev : touch_events)
-    if (ev.frame == frames_run) { do_touch = true; tpx = ev.x; tpy = ev.y; }
+    if (ev.frame == frames_run) evs.push_back(ev);
+  if (touch_down_pending) { evs.push_back({frames_run, touch_x, touch_y, 0}); touch_down_pending = false; touch_down = true; }
+  if (touch_moved) { evs.push_back({frames_run, touch_x, touch_y, 1}); touch_moved = false; }
+  if (touch_up_pending) { evs.push_back({frames_run, touch_x, touch_y, 2}); touch_up_pending = false; touch_down = false; }
   // Games without a view controller route touches to the application delegate
   // (it is the first responder of the window's responder chain).
   auto class_of = [&](uint32_t o) {
@@ -60,7 +67,7 @@ bool Core::run_frame() {
   };
   uint32_t vc = 0;
   std::string vcls;
-  if (do_touch) {
+  if (!evs.empty()) {
     std::vector<uint32_t> cands;
     for (auto& kv : objc_obj_class)
       if (kv.second == "EAGLView") cands.push_back(kv.first);   // the GL view handles touches itself
@@ -74,20 +81,22 @@ bool Core::run_frame() {
     }
   }
   if (vc) {
-    touch_x = tpx; touch_y = tpy;
-    uint32_t tx = objc_new_object("UITouch", 12);
-    mem.write32(tx + 4, float_to_bits(tpx));
-    mem.write32(tx + 8, float_to_bits(tpy));
-    uint32_t ts = objc_new_object("NSSet", 8);
-    mem.write32(ts + 4, tx);
-    touch_ui_obj = tx; touch_set_obj = ts;
-    uint32_t ev = objc_new_object("UIEvent", 8);   // the game reads [event allTouches]
-    objc_call(vc, "touchesBegan:withEvent:", { ts, ev });
-    if (!exited && objc_responds_to(vcls, "touchesMoved:withEvent:"))
-      objc_call(vc, "touchesMoved:withEvent:", { ts, ev });
-    if (!exited && objc_responds_to(vcls, "touchesEnded:withEvent:"))
-      objc_call(vc, "touchesEnded:withEvent:", { ts, ev });
-    log += "\n[dbg] touch injected at frame " + std::to_string(frames_run) + " to " + vcls;
+    for (auto& e : evs) {
+      touch_x = e.x; touch_y = e.y;
+      touch_phase = e.phase == 0 ? 1 : e.phase == 1 ? 2 : 3;   // UITouchPhaseBegan/Moved/Ended
+      uint32_t tx = objc_new_object("UITouch", 12);
+      mem.write32(tx + 4, float_to_bits(e.x));
+      mem.write32(tx + 8, float_to_bits(e.y));
+      uint32_t ts = objc_new_object("NSSet", 8);
+      mem.write32(ts + 4, tx);
+      touch_ui_obj = tx; touch_set_obj = ts;
+      uint32_t ev = objc_new_object("UIEvent", 8);   // the game reads [event allTouches]
+      const char* sel = e.phase == 0 ? "touchesBegan:withEvent:"
+                      : e.phase == 1 ? "touchesMoved:withEvent:" : "touchesEnded:withEvent:";
+      if (objc_responds_to(vcls, sel)) objc_call(vc, sel, { ts, ev });
+      if (exited) break;
+    }
+    log += "\n[dbg] touch events at frame " + std::to_string(frames_run) + " to " + vcls;
   }
   // sample watched outlets (ball, paddle) every 30 frames
   if ((frames_run % 30) == 0) {

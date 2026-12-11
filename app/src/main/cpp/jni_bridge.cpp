@@ -109,9 +109,14 @@ Java_com_astralhle_app_AstralCore_sessionFrame(JNIEnv* env, jclass, jintArray ou
   return JNI_TRUE;
 }
 
+// phase: 0 = finger down, 1 = finger moved, 2 = finger up. A press stays down
+// across frames, so the game sees a drag and not a series of taps.
 extern "C" JNIEXPORT void JNICALL
-Java_com_astralhle_app_AstralCore_sessionTouch(JNIEnv*, jclass, jfloat x, jfloat y) {
-  if (g_session) g_session->post_touch((float)x, (float)y);
+Java_com_astralhle_app_AstralCore_sessionTouch(JNIEnv*, jclass, jfloat x, jfloat y, jint phase) {
+  if (!g_session) return;
+  if (phase == 0) g_session->post_touch_down((float)x, (float)y);
+  else if (phase == 1) g_session->post_touch_move((float)x, (float)y);
+  else g_session->post_touch_up((float)x, (float)y);
 }
 
 extern "C" JNIEXPORT jstring JNICALL

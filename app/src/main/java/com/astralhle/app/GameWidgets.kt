@@ -118,14 +118,16 @@ class GlassLabel(ctx: Context, private val text: String, private val onClick: ()
     override fun onTouchEvent(e: MotionEvent): Boolean { if (e.actionMasked == MotionEvent.ACTION_UP) onClick(); return true }
 }
 
-/** Shows the core's own picture (the UIKit view tree) and sends taps back to the game. */
+/** Shows the core's own picture (the UIKit view tree) and sends touches back to the game. */
 class GameView(ctx: Context) : View(ctx) {
     private var bmp: Bitmap? = null
     private var gw = 0
     private var gh = 0
     private val paint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val dst = RectF()
-    var onTap: ((Float, Float) -> Unit)? = null
+    var onDown: ((Float, Float) -> Unit)? = null
+    var onMove: ((Float, Float) -> Unit)? = null
+    var onUp: ((Float, Float) -> Unit)? = null
 
     fun setSize(w: Int, h: Int) {
         if (w <= 0 || h <= 0 || (w == gw && h == gh)) return
@@ -161,12 +163,16 @@ class GameView(ctx: Context) : View(ctx) {
     }
 
     override fun onTouchEvent(e: MotionEvent): Boolean {
-        // A tap starts the game; a drag moves the player's racket.
-        if (e.actionMasked == MotionEvent.ACTION_DOWN || e.actionMasked == MotionEvent.ACTION_MOVE) {
-            val r = fit()
-            if (gw > 0 && gh > 0 && r.contains(e.x, e.y)) {
-                onTap?.invoke((e.x - r.left) / r.width() * gw, (e.y - r.top) / r.height() * gh)
-            }
+        // Send down, move and up as separate events, so the game can drag a tile.
+        if (gw <= 0 || gh <= 0) return true
+        val r = fit()
+        if (r.width() <= 0f || r.height() <= 0f) return true
+        val x = (e.x - r.left) / r.width() * gw
+        val y = (e.y - r.top) / r.height() * gh
+        when (e.actionMasked) {
+            MotionEvent.ACTION_DOWN -> if (r.contains(e.x, e.y)) onDown?.invoke(x, y)
+            MotionEvent.ACTION_MOVE -> onMove?.invoke(x, y)
+            MotionEvent.ACTION_UP, MotionEvent.ACTION_CANCEL -> onUp?.invoke(x, y)
         }
         return true
     }

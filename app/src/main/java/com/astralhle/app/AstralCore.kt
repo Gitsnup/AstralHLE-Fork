@@ -13,7 +13,7 @@ object AstralCore {
     @JvmStatic external fun sessionWidth(): Int
     @JvmStatic external fun sessionHeight(): Int
     @JvmStatic external fun sessionFrame(out: IntArray): Boolean
-    @JvmStatic external fun sessionTouch(x: Float, y: Float)
+    @JvmStatic external fun sessionTouch(x: Float, y: Float, phase: Int)
     @JvmStatic external fun sessionReport(): String
     @JvmStatic external fun sessionEnd()
 

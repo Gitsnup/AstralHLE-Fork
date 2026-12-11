@@ -15,7 +15,11 @@ int main(int argc, char** argv) {
   if (argc > 9) {
     // touch spec "frame,x,y" e.g. 120,160,240
     unsigned tf = 0; float tx = 160, ty = 240;
-    if (sscanf(argv[9], "%u,%f,%f", &tf, &tx, &ty) >= 1) { core.touch_frame = tf; core.touch_x = tx; core.touch_y = ty; }
+    if (sscanf(argv[9], "%u,%f,%f", &tf, &tx, &ty) >= 1) {   // tap: down, move and up in one frame
+      core.touch_events.push_back({tf, tx, ty, 0});
+      core.touch_events.push_back({tf, tx, ty, 1});
+      core.touch_events.push_back({tf, tx, ty, 2});
+    }
   }
   core.state_addr = 0x313a4; core.sound_flag_addr = 0x31388;   // Touch & Go globals
   astral::g_watch_addr = core.state_watch;

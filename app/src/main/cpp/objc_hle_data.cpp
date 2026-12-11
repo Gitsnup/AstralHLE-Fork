@@ -112,7 +112,7 @@ void install_objc_hle_data(Fwd& F) {
   };
   F["UITouch|view"] = [](Core& c) { c.ret(c.ui_delegate); };
   F["UITouch|timestamp"] = [](Core& c) { c.ret(0); };
-  F["UITouch|phase"] = [](Core& c) { c.ret(1); };
+  F["UITouch|phase"] = [](Core& c) { c.ret((uint32_t)c.touch_phase); };
   F["UIView|convertPoint:toView:"] = [](Core& c) {
     c.cpu.r[0] = c.cpu.r[2];
     c.cpu.r[1] = c.cpu.r[3];

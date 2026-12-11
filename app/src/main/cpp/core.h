@@ -58,6 +58,8 @@ class Core {
   uint32_t frames_run = 0;
   int shot_frame = -1;                       // event-loop frame number to screenshot
   std::string shot_path;                     // PNG path for that frame
+  int shot2_frame = -1;                      // optional second screenshot (before/after a test)
+  std::string shot2_path;
   uint64_t gl_draws = 0, gl_teximgs = 0;     // renderer diagnostics
   uint64_t ui_frames = 0;                    // pictures composed by the UIKit compositor
   uint32_t state_watch = 0;                  // guest address logged each 10 frames (game state)
@@ -73,7 +75,8 @@ class Core {
   std::vector<std::string> watch_ivars;           // outlet names sampled every 30 frames
   std::unordered_map<std::string, uint32_t> watch_objs;
   std::unordered_map<std::string, std::vector<std::pair<float, float>>> watch_tracks;
-  struct TouchEvent { uint32_t frame; float x, y; };
+  // One touch event. phase: 0 = finger down, 1 = finger moved, 2 = finger up.
+  struct TouchEvent { uint32_t frame; float x, y; int phase = 0; };
   std::vector<TouchEvent> touch_events;
   bool save_ui_png(const std::string& path);
   uint32_t load_image(const std::string& name);
@@ -81,8 +84,12 @@ class Core {
   uint32_t sound_flag_addr = 0;              // sound-engine ready flag (per-game); cleared so loading states run
   bool audio_queue_started = false;          // AudioQueueStart seen; flag written a few frames later
   uint32_t float_to_bits(float f) const { uint32_t b; memcpy(&b, &f, 4); return b; }   // HLE helpers returning floats
-  int touch_frame = -1;                      // frame at which to inject a synthetic touch
   float touch_x = 160, touch_y = 240;        // touch location (points)
+  bool touch_down = false;                   // a finger is on the screen now
+  bool touch_down_pending = false;           // a press starts on the next frame
+  bool touch_moved = false;                  // the finger moved since the last frame
+  bool touch_up_pending = false;             // the press ends on the next frame
+  int touch_phase = 0;                       // UITouch phase of the current event (1 began, 2 moved, 3 ended)
   uint32_t audio_flag_delay = 15;             // frames to wait after AudioQueueStart before signaling
   std::unordered_map<uint32_t, std::vector<std::pair<uint32_t, uint32_t>>> objc_dicts;  // NSDictionary key/value pairs
   std::vector<std::string> recent_calls;    // last HLE calls (for the report)
@@ -149,7 +156,10 @@ class Core {
   bool step_frame();                  // run one frame, then compose ui_fb
   bool run_frame();                   // one event-loop frame (timers, touches)
   void render_ui();                   // compose the view tree into ui_fb
-  void post_touch(float x, float y);  // deliver one tap on the next frame
+  void post_touch(float x, float y);       // one tap: press and release on the next frame
+  void post_touch_down(float x, float y);  // press and hold; send moves, then up
+  void post_touch_move(float x, float y);
+  void post_touch_up(float x, float y);
   std::string session_report();
 
   // ---- helpers for HLE functions

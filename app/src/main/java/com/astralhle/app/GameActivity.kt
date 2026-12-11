@@ -53,7 +53,9 @@ class GameActivity : Activity() {
         val iconBmp = if (game != null && game.hasIcon) BitmapFactory.decodeFile(Library.iconFile(this, game).path) else null
         surface = SplashView(this, iconBmp) { countFrame() }
         gameView = GameView(this)
-        gameView.onTap = { x, y -> if (AstralCore.ensureLoaded()) synchronized(nativeLock) { AstralCore.sessionTouch(x, y) } }
+        gameView.onDown = { x, y -> sendTouch(0, x, y) }
+        gameView.onMove = { x, y -> sendTouch(1, x, y) }
+        gameView.onUp = { x, y -> sendTouch(2, x, y) }
         val area = FrameLayout(this)
         area.addView(surface, FrameLayout.LayoutParams(-1, -1))
         area.addView(gameView, FrameLayout.LayoutParams(-1, -1))
@@ -234,6 +236,11 @@ class GameActivity : Activity() {
         closing = true
         if (AstralCore.ensureLoaded()) synchronized(nativeLock) { AstralCore.sessionEnd() }
         super.onDestroy()
+    }
+
+    // phase: 0 = finger down, 1 = finger moved, 2 = finger up.
+    private fun sendTouch(phase: Int, x: Float, y: Float) {
+        if (AstralCore.ensureLoaded()) synchronized(nativeLock) { AstralCore.sessionTouch(x, y, phase) }
     }
 
     private fun countFrame() {

@@ -208,7 +208,26 @@ bool Core::step_frame() {
 void Core::post_touch(float x, float y) {
   touch_x = x;
   touch_y = y;
-  touch_frame = (int)frames_run + 1;   // fires in the next frame
+  touch_down_pending = true;   // a tap: press and release in the next frame
+  touch_up_pending = true;
+}
+
+void Core::post_touch_down(float x, float y) {
+  touch_x = x;
+  touch_y = y;
+  touch_down_pending = true;
+}
+
+void Core::post_touch_move(float x, float y) {
+  touch_x = x;
+  touch_y = y;
+  touch_moved = true;
+}
+
+void Core::post_touch_up(float x, float y) {
+  touch_x = x;
+  touch_y = y;
+  touch_up_pending = true;
 }
 
 std::string Core::session_report() {
