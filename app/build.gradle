@@ -32,6 +32,7 @@ android {
         release {
             if (hasKeystore) {
                 storeFile file(keystoreFile)
+                storeType System.getenv("ASTRAL_KEYSTORE_TYPE") ?: "PKCS12"
                 storePassword System.getenv("ASTRAL_KEYSTORE_PASSWORD") ?: project.findProperty("astralKeystorePassword")
                 keyAlias System.getenv("ASTRAL_KEY_ALIAS") ?: project.findProperty("astralKeyAlias")
                 keyPassword System.getenv("ASTRAL_KEY_PASSWORD") ?: project.findProperty("astralKeyPassword")
