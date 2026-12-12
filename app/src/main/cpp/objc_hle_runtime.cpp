@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <map>
 #include <string>
 #include <vector>
 
@@ -115,6 +116,60 @@ static bool eh_resume(Core& c, uint32_t fc) {
 // Handles the guest holds for files it opened (see _fopen below).
 static std::map<uint32_t, FILE*> g_files;
 
+// ---- libstdc++ std::string in guest memory (the copy-on-write ABI of GCC 4)
+// The object is one pointer to the characters. In front of them sits a header:
+// length at -12, capacity at -8, reference count at -4, data at +0. The game
+// reads the characters and the length directly (c_str and size are inline), so
+// that header must always be right.
+static const int kCowHeader = 12;
+static std::string sstr_get(Core& c, uint32_t obj) {
+  uint32_t p = c.mem.read32(obj);
+  if (!p) return std::string();
+  uint32_t n = c.mem.read32(p - kCowHeader);
+  if (!n || n > (1u << 20)) return std::string();
+  std::string s;
+  s.resize(n);
+  c.mem.read_bytes(p, &s[0], n);
+  return s;
+}
+static uint32_t sstr_new(Core& c, const std::string& s) {
+  uint32_t n = (uint32_t)s.size();
+  uint32_t rep = c.guest_alloc(n + kCowHeader + 1);
+  c.mem.write32(rep, n);            // length
+  c.mem.write32(rep + 4, n);        // capacity
+  c.mem.write32(rep + 8, 1);        // one owner
+  c.mem.write_bytes(rep + kCowHeader, s.c_str(), n + 1);
+  return rep + kCowHeader;          // the object holds this address
+}
+// The empty string of libstdc++ has a header that is never freed.
+static uint32_t sstr_empty(Core& c) {
+  static uint32_t cached = 0;
+  if (cached && c.mem.mapped(cached)) return cached;
+  cached = sstr_new(c, std::string()) - kCowHeader;
+  c.mem.write32(cached + 8, 0xFFFFFFFFu);   // never freed
+  return cached + kCowHeader;
+}
+static void sstr_free(Core& c, uint32_t obj) {
+  uint32_t p = c.mem.read32(obj);
+  if (!p) return;
+  int32_t rc = (int32_t)c.mem.read32(p - 4);
+  if (rc < 0) return;                       // the static empty string
+  if (rc <= 1) c.guest_free(p - kCowHeader);
+  else c.mem.write32(p - 4, (uint32_t)(rc - 1));
+}
+static void sstr_set(Core& c, uint32_t obj, const std::string& s) {
+  sstr_free(c, obj);
+  c.mem.write32(obj, sstr_new(c, s));
+}
+static void sstr_destroy(Core& c, uint32_t obj) {
+  sstr_free(c, obj);
+  c.mem.write32(obj, sstr_empty(c));
+}
+
+// The key manager of libSystem keeps one pointer per key for the whole process.
+// A library (the C++ runtime, malloc zones) stores its own state there.
+static std::map<int, uint32_t> g_keymgr;
+
 void install_objc_hle_runtime(Fwd& F) {
   // ---- pthread / mach threads: single-threaded for now
   // Run the start routine as a guest thread on our frame loop.
@@ -148,6 +203,67 @@ void install_objc_hle_runtime(Fwd& F) {
   F["__Znam"] = F["__Znwm"];
   F["__ZnwmRKSt9nothrow_t"] = F["__Znwm"];
   F["__ZnamRKSt9nothrow_t"] = F["__Znwm"];
+  // ---- per-process globals (the key manager) and dlopen
+  F["__keymgr_set_and_unlock_processwide_ptr"] = [](Core& c) { g_keymgr[(int)c.arg(0)] = c.arg(1); c.ret(0); };
+  F["__keymgr_get_and_lock_processwide_ptr"] = [](Core& c) {
+    auto it = g_keymgr.find((int)c.arg(0));
+    c.ret(it == g_keymgr.end() ? 0 : it->second);
+  };
+  F["__keymgr_get_and_lock_processwide_ptr_2"] = F["__keymgr_get_and_lock_processwide_ptr"];
+  F["__keymgr_set_lock"] = [](Core& c) { c.ret(0); };
+  F["__keymgr_unlock"] = [](Core& c) { c.ret(0); };
+  // A game opens a system library to look for a symbol. Nothing new can be
+  // loaded here, so the open succeeds and a lookup of an unknown name is nil.
+  F["_dlopen"] = [](Core& c) { c.ret((c.arg(1) & 1) ? 0u : 0x0D10AD00u); };
+  F["_dlclose"] = [](Core& c) { c.ret(0); };
+  // No library is loaded, so no symbol is found.
+  F["_dlsym"] = [](Core& c) { c.ret(0); };
+  F["_dlerror"] = [](Core& c) { c.ret(0); };
+
+  // ---- std::string (libstdc++)
+  // std::ios_base::Init only wires up the standard streams; there are none here.
+  F["__ZNSt8ios_base4InitC1Ev"] = [](Core& c) { c.ret(0); };
+  F["__ZNSt8ios_base4InitD1Ev"] = [](Core& c) { c.ret(0); };
+  F["__ZNSsC1Ev"] = [](Core& c) { sstr_destroy(c, c.arg(0)); c.ret(c.arg(0)); };
+  F["__ZNSsC2Ev"] = F["__ZNSsC1Ev"];
+  F["__ZNSsC1EPKcRKSaIcE"] = [](Core& c) {
+    sstr_set(c, c.arg(0), c.arg(1) ? c.mem.cstring(c.arg(1), 1 << 16) : std::string());
+    c.ret(c.arg(0));
+  };
+  F["__ZNSsC2EPKcRKSaIcE"] = F["__ZNSsC1EPKcRKSaIcE"];
+  F["__ZNSsC1ERKSs"] = [](Core& c) { sstr_set(c, c.arg(0), sstr_get(c, c.arg(1))); c.ret(c.arg(0)); };
+  F["__ZNSsC2ERKSs"] = F["__ZNSsC1ERKSs"];
+  F["__ZNSsD1Ev"] = [](Core& c) { sstr_destroy(c, c.arg(0)); };
+  F["__ZNSsD2Ev"] = F["__ZNSsD1Ev"];
+  F["__ZNSs6assignEPKc"] = [](Core& c) { sstr_set(c, c.arg(0), c.arg(1) ? c.mem.cstring(c.arg(1), 1 << 16) : std::string()); c.ret(c.arg(0)); };
+  F["__ZNSs6assignEPKcm"] = [](Core& c) {
+    std::string s; s.resize(c.arg(2));
+    if (c.arg(2)) c.mem.read_bytes(c.arg(1), &s[0], c.arg(2));
+    sstr_set(c, c.arg(0), s);
+    c.ret(c.arg(0));
+  };
+  F["__ZNSs6assignERKSs"] = [](Core& c) { sstr_set(c, c.arg(0), sstr_get(c, c.arg(1))); c.ret(c.arg(0)); };
+  F["__ZNSs6appendEPKc"] = [](Core& c) {
+    std::string s = sstr_get(c, c.arg(0));
+    if (c.arg(1)) s += c.mem.cstring(c.arg(1), 1 << 16);
+    sstr_set(c, c.arg(0), s);
+    c.ret(c.arg(0));
+  };
+  F["__ZNSs6appendEPKcm"] = [](Core& c) {
+    std::string s = sstr_get(c, c.arg(0));
+    std::string t; t.resize(c.arg(2));
+    if (c.arg(2)) c.mem.read_bytes(c.arg(1), &t[0], c.arg(2));
+    sstr_set(c, c.arg(0), s + t);
+    c.ret(c.arg(0));
+  };
+  F["__ZNSs6appendERKSs"] = [](Core& c) {
+    sstr_set(c, c.arg(0), sstr_get(c, c.arg(0)) + sstr_get(c, c.arg(1)));
+    c.ret(c.arg(0));
+  };
+  F["__ZNSspLEPKc"] = F["__ZNSs6appendEPKc"];
+  F["__ZNSspLERKSs"] = F["__ZNSs6appendERKSs"];
+  F["__ZNSs5clearEv"] = [](Core& c) { sstr_set(c, c.arg(0), std::string()); c.ret(0); };
+
   F["__ZdlPv"] = [](Core& c) { c.guest_free(c.arg(0)); };
   F["__ZdaPv"] = F["__ZdlPv"];
   F["__ZdlPvm"] = F["__ZdlPv"];

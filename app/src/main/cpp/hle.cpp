@@ -428,6 +428,12 @@ void install_hle(Core& core) {
   F["___extendsfdf2vfp"] = [](Core& c) { ret_double(c, (double)bits_to_float(c.arg(0))); };
   F["___truncdfsf2vfp"] = [](Core& c) { ret_float(c, (float)bits_to_double(c.arg(0), c.arg(1))); };
   F["___fixsfsi"] = [](Core& c) { c.ret((uint32_t)(int32_t)bits_to_float(c.arg(0))); };
+  // The VFP variants of the int/float conversions: a float travels in a core
+  // register as its bits, the same as the plain helpers above.
+  F["___fixsfsivfp"] = F["___fixsfsi"];
+  F["___fixunssfsivfp"] = [](Core& c) { c.ret((uint32_t)bits_to_float(c.arg(0))); };
+  F["___floatsisfvfp"] = [](Core& c) { ret_float(c, (float)(int32_t)c.arg(0)); };
+  F["___floatunsisfvfp"] = [](Core& c) { ret_float(c, (float)c.arg(0)); };
   F["___fixdfsi"] = [](Core& c) { c.ret((uint32_t)(int32_t)bits_to_double(c.arg(0), c.arg(1))); };
   F["___floatsisf"] = [](Core& c) { ret_float(c, (float)(int32_t)c.arg(0)); };
   F["___floatsidf"] = [](Core& c) { ret_double(c, (double)(int32_t)c.arg(0)); };
