@@ -1,5 +1,7 @@
 // AstralHLE core: HLE for pthreads, the C++ runtime, stdio, NSException and NSLog.
 #include "core.h"
+#include <unistd.h>
+#include <sys/stat.h>
 #include "objc_internal.h"
 #include "gles.h"
 #include <algorithm>
@@ -11,6 +13,126 @@
 #include <vector>
 
 namespace astral {
+
+// ---- C++ exceptions, the setjmp/longjmp scheme that old Apple builds use
+// GCC keeps a chain of SjLj_Function_Context records on the guest stack:
+//   prev+0, call_site+4, data[4]+8, personality+24, lsda+28, jbuf+32
+// libgcc would walk this chain and longjmp into the frame that catches. This
+// core does the same: it looks in the frame's exception table for a handler,
+// writes the landing pad number and the exception into the record, and
+// resumes the frame at the address it saved when it entered the try block.
+static uint32_t sjlj_head = 0;    // innermost registered guest context
+
+static uint32_t eh_uleb(Core& c, uint32_t& p) {
+  uint32_t r = 0; int sh = 0;
+  for (;;) {
+    uint8_t b = c.mem.read8(p++);
+    r |= (uint32_t)(b & 0x7f) << sh;
+    if (!(b & 0x80)) return r;
+    sh += 7;
+  }
+}
+static int32_t eh_sleb(Core& c, uint32_t& p) {
+  int32_t r = 0; int sh = 0; uint8_t b;
+  do { b = c.mem.read8(p++); r |= (int32_t)(b & 0x7f) << sh; sh += 7; } while (b & 0x80);
+  return r;
+}
+// One DW_EH_PE encoded value; FIELD is the address it is stored at.
+static uint32_t eh_value(Core& c, uint8_t enc, uint32_t& p, uint32_t field) {
+  uint32_t v = 0;
+  switch (enc & 0x0f) {
+    case 0x00: v = c.mem.read32(p); p += 4; break;
+    case 0x01: v = eh_uleb(c, p); break;
+    case 0x02: v = c.mem.read16(p); p += 2; break;
+    case 0x03: v = c.mem.read32(p); p += 4; break;
+    case 0x09: v = (uint32_t)eh_sleb(c, p); break;
+    case 0x0a: v = (uint32_t)(int32_t)(int16_t)c.mem.read16(p); p += 2; break;
+    case 0x0b: v = c.mem.read32(p); p += 4; break;
+    default: return 0;
+  }
+  if (enc & 0x80) v = v ? c.mem.read32(v) : 0;
+  if ((enc & 0x70) == 0x10) v += field;      // pcrel
+  return v;
+}
+// Landing pad number for call site SITE in the frame that owns LSDA, or 0 when
+// the frame has no handler for TYPE (a null TYPE matches catch (...)).
+// The setjmp scheme stores one (pad, action) pair per call site.
+static uint32_t eh_landing_pad(Core& c, uint32_t lsda, uint32_t site, uint32_t type, uint32_t& selector) {
+  uint32_t p = lsda;
+  uint8_t lp_enc = c.mem.read8(p++);
+  if (lp_enc != 0xff) eh_value(c, lp_enc, p, lsda);
+  uint8_t tt_enc = c.mem.read8(p++);
+  uint32_t tt_base = 0;
+  if (tt_enc != 0xff) { uint32_t off = eh_uleb(c, p); tt_base = p + off; }
+  c.mem.read8(p++);                                            // call-site format
+  uint32_t cs_end = p + eh_uleb(c, p);
+  if (p + 2 > cs_end) return 0;
+  for (uint32_t i = 0; i < site; i++) { eh_uleb(c, p); eh_uleb(c, p); if (p >= cs_end) return 0; }
+  uint32_t pad = eh_uleb(c, p);
+  uint32_t action = eh_uleb(c, p);
+  if (!pad || !action) return 0;
+  uint32_t ap = cs_end + action - 1;
+  for (int guard = 0; guard < 16; guard++) {
+    int32_t filter = eh_sleb(c, ap);
+    uint32_t index = (uint32_t)filter >> 1;
+    bool match = index == 0;                                   // catch (...)
+    if (!match && tt_base) {
+      uint32_t slot = tt_base + (index - 1) * 4, q = slot;
+      uint32_t ti = eh_value(c, tt_enc & 0x0f, q, slot);
+      match = !type || ti == type;
+    }
+    if (match) { selector = index; return pad; }
+    if (!(filter & 1)) break;
+  }
+  return 0;
+}
+// Returns to the frame that owns FC, the way longjmp (fc->jbuf, 1) does.
+// The record sits on that frame's stack, and the frame's landing pad code
+// starts with "ldr rX, [sp, #offset]" where offset is fc - sp. So we take the
+// saved stack pointer and receiver from the record and keep the pair whose
+// receiver really begins with that load: that proves both values are right.
+static bool eh_resume(Core& c, uint32_t fc) {
+  uint32_t w[12];
+  for (int i = 0; i < 12; i++) w[i] = c.mem.read32(fc + 32 + i * 4);
+  if (getenv("ASTRAL_EHDBG")) {
+    fprintf(stderr, "RES fc=%08x w:", fc);
+    for (int i = 0; i < 8; i++) fprintf(stderr, " %08x", w[i]);
+    fprintf(stderr, "\n");
+    for (int ri = 0; ri < 8; ri++) {
+      if (w[ri] < 0x2c78 || w[ri] > 0x160000) continue;
+      fprintf(stderr, "RES   recv=%08x:", w[ri]);
+      for (int k = 0; k < 4; k++) fprintf(stderr, " %08x", c.mem.read32(w[ri] + k * 4));
+      fprintf(stderr, "\n");
+    }
+  }
+  for (int si = 0; si < 12; si++) {
+    uint32_t sp = w[si];
+    if (sp < 0x1000 || sp >= 0xfffff000u) continue;
+    for (int d = -8; d <= 8; d += 4) {
+      uint32_t off = fc - sp + (uint32_t)d;
+      if (off == 0 || off > 0x400) continue;
+      for (int ri = 0; ri < 12; ri++) {
+        uint32_t recv = w[ri];
+        if (recv < 0x2c78 || recv > 0x160000) continue;
+        for (int k = 0; k < 16; k++) {
+          uint32_t ins = c.mem.read32(recv + k * 4);
+          if ((ins & 0xffff0000u) == 0xe59d0000u && (ins & 0xfffu) == off) {
+            c.cpu.r[13] = fc - off;
+            // The record keeps the frame's callee saved registers after the
+            // three control words, so the handler sees the values it had.
+            for (int i = 0; i < 8; i++) c.cpu.r[4 + i] = w[3 + i];
+            c.cpu.r[0] = 1;                 // __builtin_longjmp value
+            c.cpu.r[14] = recv + k * 4;     // the frame's landing pad code
+            return true;
+          }
+        }
+      }
+    }
+  }
+  return false;
+}
+// Handles the guest holds for files it opened (see _fopen below).
+static std::map<uint32_t, FILE*> g_files;
 
 void install_objc_hle_runtime(Fwd& F) {
   // ---- pthread / mach threads: single-threaded for now
@@ -46,7 +168,21 @@ void install_objc_hle_runtime(Fwd& F) {
   F["___cxa_allocate_exception"] = [](Core& c) { c.ret(c.guest_alloc(c.arg(0) ? c.arg(0) : 1)); };
   F["___cxa_free_exception"] = [](Core& c) { c.guest_free(c.arg(0)); };
   F["___cxa_throw"] = [](Core& c) {
-    uint32_t type = c.arg(1);
+    uint32_t exc = c.arg(0), type = c.arg(1);
+    for (uint32_t fc = sjlj_head; fc; fc = c.mem.read32(fc)) {
+      uint32_t site = c.mem.read32(fc + 4), lsda = c.mem.read32(fc + 28);
+      if (!lsda || site > 4096) continue;
+      uint32_t selector = 0;
+      uint32_t pad = eh_landing_pad(c, lsda, site, type, selector);
+      if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "EH fc=%08x site=%u pad=%u\n", fc, site, pad);
+      if (!pad) continue;
+      c.mem.write32(fc + 4, pad);           // landing pad number
+      c.mem.write32(fc + 8, exc);           // data[0]: the exception object
+      c.mem.write32(fc + 12, selector);     // data[1]: selector
+      if (!eh_resume(c, fc)) continue;
+      sjlj_head = fc;
+      return;
+    }
     std::string what = "C++ exception thrown";
     if (type) {
       std::string n = c.mem.cstring(c.mem.read32(type + 4), 128);
@@ -59,8 +195,15 @@ void install_objc_hle_runtime(Fwd& F) {
   F["___cxa_rethrow"] = [](Core& c) { c.request_exit(134, "C++ exception rethrown"); };
   F["___cxa_call_unexpected"] = [](Core& c) { c.request_exit(134, "unexpected exception handler reached"); };
   F["___gxx_personality_sj0"] = [](Core& c) { c.ret(0); };
-  F["_Unwind_SjLj_Register"] = [](Core& c) { c.ret(0); };
-  F["_Unwind_SjLj_Unregister"] = [](Core& c) { c.ret(0); };
+  F["_Unwind_SjLj_Register"] = [](Core& c) {
+    c.mem.write32(c.arg(0), sjlj_head);
+    sjlj_head = c.arg(0);
+    c.ret(0);
+  };
+  F["_Unwind_SjLj_Unregister"] = [](Core& c) {
+    if (c.arg(0) == sjlj_head) sjlj_head = c.mem.read32(c.arg(0));
+    c.ret(0);
+  };
   F["_Unwind_SjLj_Raise_Exception"] = [](Core& c) { c.request_exit(134, "unhandled SjLj exception"); };
   F["_Unwind_SjLj_Resume"] = [](Core& c) { c.request_exit(134, "unhandled SjLj exception (resume)"); };
   // ARM integer division helpers (__aeabi style, Apple names)
@@ -101,28 +244,29 @@ void install_objc_hle_runtime(Fwd& F) {
   // ---- stdio on top of the host filesystem
   F["_fopen"] = [](Core& c) {
     std::string gp = c.mem.cstring(c.arg(0), 1024);
-    std::string p = host_path(c, gp);
     std::string m = c.mem.cstring(c.arg(1), 16);
+    bool write = m.find('w') != std::string::npos || m.find('a') != std::string::npos || m.find('+') != std::string::npos;
+    std::string p = host_path(c, gp, write);
     FILE* f = fopen(p.c_str(), m.c_str());
     c.log += "\n[dbg] fopen('" + gp + "' -> host '" + p + "', mode " + m + (f ? ") OK" : ") FAILED");
     if (!f) { c.ret(0); return; }
     uint32_t h = c.objc_new_object("FILE", 8);
-    c.objc_obj_payload[h] = (uint32_t)(uintptr_t)f;
+    g_files[h] = f;
     c.ret(h);
   };
   F["_fread"] = [](Core& c) {
-    auto it = c.objc_obj_payload.find(c.arg(3));
-    FILE* f = it == c.objc_obj_payload.end() ? nullptr : (FILE*)(uintptr_t)it->second;
-    if (!f) { c.ret(0); return; }
+    auto it = g_files.find(c.arg(3));
+    FILE* f = it == g_files.end() ? nullptr : it->second;
+    if (!f) { if (getenv("ASTRAL_IODBG")) fprintf(stderr, "IO fread on a closed handle %08x\n", c.arg(3)); c.ret(0); return; }
     uint32_t sz = c.arg(1), n = c.arg(2);
     std::vector<uint8_t> t((size_t)sz * n);
-    size_t got = fread(t.data(), sz ? 1 : 1, (size_t)sz * n, f);
+    size_t got = fread(t.data(), sz ? sz : 1, sz ? n : 0, f);
     if (got) c.mem.write_bytes(c.arg(0), t.data(), got);
-    c.ret((uint32_t)(sz ? got / sz : 0));
+    c.ret((uint32_t)got);
   };
   F["_fwrite"] = [](Core& c) {
-    auto it = c.objc_obj_payload.find(c.arg(3));
-    FILE* f = it == c.objc_obj_payload.end() ? nullptr : (FILE*)(uintptr_t)it->second;
+    auto it = g_files.find(c.arg(3));
+    FILE* f = it == g_files.end() ? nullptr : it->second;
     if (!f) { c.ret(0); return; }
     uint32_t sz = c.arg(1), n = c.arg(2);
     std::vector<uint8_t> t((size_t)sz * n);
@@ -130,26 +274,55 @@ void install_objc_hle_runtime(Fwd& F) {
     c.ret((uint32_t)fwrite(t.data(), sz ? sz : 1, sz ? n : 0, f));
   };
   F["_fclose"] = [](Core& c) {
-    auto it = c.objc_obj_payload.find(c.arg(0));
-    if (it != c.objc_obj_payload.end() && it->second) { fclose((FILE*)(uintptr_t)it->second); c.objc_obj_payload.erase(it); }
+    auto it = g_files.find(c.arg(0));
+    if (it != g_files.end()) { if (it->second) fclose(it->second); g_files.erase(it); }
     c.ret(0);
   };
   F["_fseek"] = [](Core& c) {
-    auto it = c.objc_obj_payload.find(c.arg(0));
-    FILE* f = it == c.objc_obj_payload.end() ? nullptr : (FILE*)(uintptr_t)it->second;
+    auto it = g_files.find(c.arg(0));
+    FILE* f = it == g_files.end() ? nullptr : it->second;
     c.ret(f ? (uint32_t)fseek(f, (long)(int32_t)c.arg(1), (int)c.arg(2)) : (uint32_t)-1);
   };
   F["_ftell"] = [](Core& c) {
-    auto it = c.objc_obj_payload.find(c.arg(0));
-    FILE* f = it == c.objc_obj_payload.end() ? nullptr : (FILE*)(uintptr_t)it->second;
+    auto it = g_files.find(c.arg(0));
+    FILE* f = it == g_files.end() ? nullptr : it->second;
     c.ret(f ? (uint32_t)ftell(f) : 0xFFFFFFFFu);
   };
   F["_feof"] = [](Core& c) {
-    auto it = c.objc_obj_payload.find(c.arg(0));
-    FILE* f = it == c.objc_obj_payload.end() ? nullptr : (FILE*)(uintptr_t)it->second;
+    auto it = g_files.find(c.arg(0));
+    FILE* f = it == g_files.end() ? nullptr : it->second;
     c.ret(f ? (uint32_t)feof(f) : 1);
   };
   F["_fflush"] = [](Core& c) { c.ret(0); };
+  F["_ferror"] = [](Core& c) {
+    auto it = g_files.find(c.arg(0));
+    c.ret(it == g_files.end() || !it->second ? 0u : (uint32_t)(ferror(it->second) != 0));
+  };
+  F["_clearerr"] = [](Core& c) {
+    auto it = g_files.find(c.arg(0));
+    if (it != g_files.end() && it->second) clearerr(it->second);
+    c.ret(0);
+  };
+  F["_access"] = [](Core& c) {
+    std::string hp = host_path(c, c.mem.cstring(c.arg(0), 1024));
+    c.ret(hp.empty() ? 0xFFFFFFFFu : (uint32_t)access(hp.c_str(), (int)c.arg(1)));
+  };
+  // The guest runs inside its own .app folder, so a relative path is always
+  // taken from the bundle. Keep chdir a no-op that succeeds for those paths.
+  F["_chdir"] = [](Core& c) {
+    std::string hp = host_path(c, c.mem.cstring(c.arg(0), 1024));
+    c.ret(hp.empty() ? 0xFFFFFFFFu : 0u);
+  };
+  F["_getcwd"] = [](Core& c) {
+    std::string p = std::string("/var/mobile/Applications/AstralHLE/") + c.app_name + ".app";
+    uint32_t n = c.arg(1);
+    if (c.arg(0) && n > p.size()) c.mem.write_bytes(c.arg(0), (const uint8_t*)p.c_str(), p.size() + 1);
+    c.ret(c.arg(0));
+  };
+  F["_mkdir"] = [](Core& c) {
+    std::string hp = host_path(c, c.mem.cstring(c.arg(0), 1024));
+    c.ret(hp.empty() ? 0xFFFFFFFFu : (uint32_t)mkdir(hp.c_str(), 0777));
+  };
   F["_remove"] = [](Core& c) { std::string p = host_path(c, c.mem.cstring(c.arg(0), 1024)); c.ret((uint32_t)remove(p.c_str())); };
 
   // ---- NSException / assertions / logging

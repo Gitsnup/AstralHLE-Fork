@@ -6,6 +6,7 @@
 // runs it, and prints exactly where execution stops: the address, the nearest
 // symbol, and (for a message send) the class and selector.
 #include "core.h"
+#include "objc_internal.h"
 #include <zlib.h>
 #include <algorithm>
 #include <cstdio>
@@ -117,7 +118,7 @@ bool is_macho(const std::vector<uint8_t>& b) {
 }  // namespace
 
 int main(int argc, char** argv) {
-  std::string ipa, extract_dir, shot_path, shot2_path;
+  std::string ipa, extract_dir, shot_path, shot2_path, sandbox_dir;
   int shot2_frame = -1;
   uint64_t max_insns = 50000000ull;
   uint32_t frames = 300;
@@ -128,6 +129,7 @@ int main(int argc, char** argv) {
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--dir" && i + 1 < argc) { extract_dir = argv[++i]; continue; }
+    if (a == "--sandbox" && i + 1 < argc) { sandbox_dir = argv[++i]; continue; }
     if (a == "--touch" && i + 1 < argc) {
       int f = -1; float x = 160, y = 240;
       if (sscanf(argv[++i], "%d,%f,%f", &f, &x, &y) >= 1 && f >= 0) {
@@ -278,6 +280,9 @@ int main(int argc, char** argv) {
   if (fb_w && fb_h) { core.ui_fb_w = fb_w; core.ui_fb_h = fb_h; }
   core.shot2_frame = shot2_frame;
   core.shot2_path = shot2_path;
+  // The game writes its saves here; the default sits next to the extracted app.
+  core.sandbox_dir = sandbox_dir.empty() ? (extract_dir + "/../sandbox/" + core.app_name) : sandbox_dir;
+  astral::prepare_sandbox(core);
   std::string report = core.run_report(exe_path, max_insns);
   fputs(report.c_str(), stdout);
 

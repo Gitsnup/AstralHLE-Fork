@@ -28,6 +28,7 @@ class Core {
   std::string main_nib;                     // NSMainNibFile from Info.plist (the first screen)
   std::string app_name = "game";
   std::string game_dir;                      // directory containing the Mach-O (the .app bundle)
+  std::string sandbox_dir;                   // host folder that holds this game's Documents/Library
   uint32_t ram_limit_mb = 256;              // cap for the game's heap (malloc returns NULL beyond it)
   bool ram_limit_hit = false;
   std::string last_imp;

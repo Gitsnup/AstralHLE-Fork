@@ -18,6 +18,17 @@ import java.util.Locale
 
 enum class Backend { AUTO, OPENGL, VULKAN }
 
+/**
+ * The folder a game keeps its saves in. It sits in Android/data/<package>/files/sandbox,
+ * so the files stay on the phone and one game never sees another game's data.
+ */
+fun sandboxOf(c: Context, g: Game?): String {
+    val root = File(c.getExternalFilesDir(null) ?: c.filesDir, "sandbox")
+    val dir = File(root, (g?.id ?: "game").replace(Regex("[^A-Za-z0-9._-]"), "_"))
+    dir.mkdirs()
+    return dir.path
+}
+
 /** Choices shown in the Device model and Language settings. */
 object Options {
     val deviceNames = listOf("Default", "iPhone", "iPhone 3G", "iPhone 3GS", "iPhone 4")

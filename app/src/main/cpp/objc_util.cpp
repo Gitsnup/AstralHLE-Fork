@@ -7,6 +7,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <sys/stat.h>
 #include <string>
 #include <vector>
 
@@ -45,16 +46,51 @@ uint32_t nsdata(Core& c, const std::vector<uint8_t>& bytes) {
   return obj;
 }
 
-// Map guest paths to host files when a bundle directory is provided.
-std::string host_path(Core& c, const std::string& gpath) {
-  std::string appdir = "/" + c.app_name + ".app";
-  size_t k = gpath.find(appdir + "/");
-  if (k != std::string::npos && !c.bundle_dir.empty())
-    return c.bundle_dir + "/" + gpath.substr(k + appdir.size() + 1);
-  k = gpath.find("Documents/");
-  if (k != std::string::npos && !c.bundle_dir.empty())
-    return c.bundle_dir + "/../Documents/" + gpath.substr(k + 10);
-  return std::string();
+// The guest sees one home folder. Its .app part is read-only and lives in the
+// imported game, the rest (Documents, Library, tmp) is the game's sandbox, so
+// the files it writes survive from one run to the next.
+static const char* kGuestHome = "/var/mobile/Applications/AstralHLE";
+
+std::string host_path(Core& c, const std::string& gpath, bool write) {
+  if (gpath.empty()) return std::string();
+  std::string p = gpath;
+  size_t h = p.find(kGuestHome);
+  if (h != std::string::npos) {
+    p.erase(0, h + strlen(kGuestHome));
+    if (!p.empty() && p[0] == '/') p.erase(0, 1);
+  } else if (p[0] == '/') {
+    return std::string();              // an absolute path outside the app
+  }
+  if (p.empty() || p.find("..") != std::string::npos) return std::string();
+  auto in_sandbox = [&]() { return c.sandbox_dir.empty() ? std::string() : c.sandbox_dir + "/" + p; };
+  std::string appdir = c.app_name + ".app";
+  if (p.compare(0, appdir.size() + 1, appdir + "/") == 0) {
+    std::string rel = p.substr(appdir.size() + 1);
+    return c.bundle_dir.empty() ? std::string() : c.bundle_dir + "/" + rel;
+  }
+  const char* writable[] = {"Documents", "Library", "tmp"};
+  for (const char* d : writable) {
+    size_t n = strlen(d);
+    if (p.compare(0, n, d) == 0 && (p.size() == n || p[n] == '/')) return in_sandbox();
+  }
+  // Anything else lives at the top of the app's home folder, which the game
+  // may write (highscores.lua, settings.lua). A read asks the bundle first,
+  // because that is where the shipped files are.
+  if (write || c.bundle_dir.empty()) return in_sandbox();
+  std::string in_bundle = c.bundle_dir + "/" + p;
+  FILE* f = fopen(in_bundle.c_str(), "rb");
+  if (f) { fclose(f); return in_bundle; }
+  return in_sandbox();
+}
+
+// Creates the game's sandbox folders. The caller sets sandbox_dir to a host
+// folder it owns, for example Android/data/<package>/files/sandbox/<game>.
+bool prepare_sandbox(Core& c) {
+  if (c.sandbox_dir.empty()) return false;
+  const char* sub[] = {"", "/Documents", "/Library", "/Library/Caches", "/Library/Preferences", "/tmp"};
+  for (const char* d : sub) mkdir((c.sandbox_dir + d).c_str(), 0777);
+  if (getenv("ASTRAL_TRACE")) { c.out("[fs] sandbox '"); c.out(c.sandbox_dir); c.out("'\n"); }
+  return true;
 }
 // Apple CgBI PNG decoder (Xcode-optimized iOS PNGs: raw-deflate IDATs,
 // BGRA premultiplied pixels). Returns true and fills w/h/rgba on success.

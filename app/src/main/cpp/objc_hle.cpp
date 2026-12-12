@@ -139,6 +139,10 @@ void install_objc_hle(Core& core) {
     c.mem.write32(obj + 4, c.alloc_cstr("/var/mobile/Applications/AstralHLE/" + c.app_name + ".app"));
     c.ret(obj);
   };
+  F["NSBundle|bundlePath"] = [](Core& c) {
+    c.ret(nsstring(c, "/var/mobile/Applications/AstralHLE/" + c.app_name + ".app"));
+  };
+  F["NSBundle|resourcePath"] = F["NSBundle|bundlePath"];
   F["NSBundle|pathForResource:ofType:"] = [](Core& c) {
     std::string name = nsstring_read(c, c.oarg(0)), type = nsstring_read(c, c.oarg(1));
     std::string path = "/var/mobile/Applications/AstralHLE/" + c.app_name + ".app/" + name;

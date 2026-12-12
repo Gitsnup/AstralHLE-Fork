@@ -119,7 +119,7 @@ class GameActivity : Activity() {
                 text = when {
                     !AstralCore.ensureLoaded() -> "The native core could not be loaded: " + AstralCore.error()
                     exeFile == null -> "Could not read the game's executable from the IPA."
-                    AstralCore.sessionStart(exeFile.path, Options.deviceIds[Prefs.deviceIndex(this)], 20_000_000L, Ram.limitMb(this), Prefs.forceRun(this), Prefs.fpsCap(this)) -> {
+                    AstralCore.sessionStart(exeFile.path, Options.deviceIds[Prefs.deviceIndex(this)], 20_000_000L, Ram.limitMb(this), Prefs.forceRun(this), Prefs.fpsCap(this), sandboxOf(this, game)) -> {
                         val w = AstralCore.sessionWidth()
                         val h = AstralCore.sessionHeight()
                         val frameMs = (1000L / Prefs.fpsCap(this)).coerceAtLeast(1L)

@@ -12,6 +12,60 @@
 
 namespace astral {
 
+// ---- NSUserDefaults storage: <sandbox>/Library/Preferences/<app>.defaults
+static std::map<std::string, std::string> g_defaults;
+static bool g_defaults_ready = false;
+
+static std::string defaults_path(Core& c) {
+  return c.sandbox_dir.empty() ? std::string() : c.sandbox_dir + "/Library/Preferences/" + c.app_name + ".defaults";
+}
+static void defaults_save(Core& c) {
+  std::string p = defaults_path(c);
+  if (p.empty()) return;
+  FILE* f = fopen(p.c_str(), "wb");
+  if (!f) return;
+  for (auto& kv : g_defaults) {
+    fwrite(kv.first.data(), 1, kv.first.size(), f);
+    fputc('\t', f);
+    fwrite(kv.second.data(), 1, kv.second.size(), f);
+    fputc('\n', f);
+  }
+  fclose(f);
+}
+static void defaults_ready(Core& c) {
+  if (g_defaults_ready) return;
+  g_defaults_ready = true;
+  std::string p = defaults_path(c);
+  if (p.empty()) return;
+  FILE* f = fopen(p.c_str(), "rb");
+  if (!f) return;
+  char line[4096];
+  while (fgets(line, sizeof line, f)) {
+    std::string s(line);
+    while (!s.empty() && (s.back() == '\n' || s.back() == '\r')) s.pop_back();
+    size_t t = s.find('\t');
+    if (t == std::string::npos) continue;
+    g_defaults[s.substr(0, t)] = s.substr(t + 1);
+  }
+  fclose(f);
+}
+static void defaults_put(Core& c, const std::string& key, const std::string& value) {
+  defaults_ready(c);
+  g_defaults[key] = value;
+  defaults_save(c);
+}
+static std::string defaults_get(Core& c, const std::string& key) {
+  defaults_ready(c);
+  auto it = g_defaults.find(key);
+  return it == g_defaults.end() ? std::string() : it->second;
+}
+static void defaults_erase(Core& c, const std::string& key) {
+  defaults_ready(c);
+  g_defaults.erase(key);
+  defaults_save(c);
+}
+
+
 void install_objc_hle_data(Fwd& F) {
   // ---- NSDictionary (values kept host-side, keyed by object address)
   F["NSDictionary|dictionaryWithObjectsAndKeys:"] = [](Core& c) {
@@ -255,6 +309,86 @@ void install_objc_hle_data(Fwd& F) {
   };
   F["_CFArrayCreateMutable"] = [](Core& c) { c.ret(nsarray(c, {})); };
 
+
+  // ---- NSUserDefaults: small key/value store in the game's sandbox, so the
+  // settings a game writes are still there on the next run. One line per key:
+  // <type><key> TAB <text value>.
+  F["NSUserDefaults|standardUserDefaults"] = [](Core& c) {
+    static uint32_t shared = 0;
+    if (!shared) shared = c.objc_new_object("NSUserDefaults", 8);
+    c.ret(shared);
+  };
+  F["NSUserDefaults|alloc"] = [](Core& c) { c.ret(c.objc_new_object("NSUserDefaults", 8)); };
+  F["NSUserDefaults|init"] = [](Core& c) { c.ret(c.arg(0)); };
+  F["NSUserDefaults|setInteger:forKey:"] = [](Core& c) {
+    defaults_put(c, "i" + nsstring_read(c, c.oarg(1)), std::to_string((int32_t)c.oarg(0)));
+    c.ret(0);
+  };
+  F["NSUserDefaults|setBool:forKey:"] = [](Core& c) {
+    defaults_put(c, "b" + nsstring_read(c, c.oarg(1)), c.oarg(0) ? "1" : "0");
+    c.ret(0);
+  };
+  F["NSUserDefaults|setFloat:forKey:"] = [](Core& c) {
+    defaults_put(c, "f" + nsstring_read(c, c.oarg(1)), std::to_string((int32_t)c.oarg(0)));
+    c.ret(0);
+  };
+  F["NSUserDefaults|setDouble:forKey:"] = [](Core& c) {
+    uint64_t v = (uint64_t)c.oarg(0) | ((uint64_t)c.oarg(1) << 32);
+    defaults_put(c, "f" + nsstring_read(c, c.oarg(2)), std::to_string((int64_t)v));
+    c.ret(0);
+  };
+  F["NSUserDefaults|setObject:forKey:"] = [](Core& c) {
+    uint32_t obj = c.oarg(0);
+    std::string key = nsstring_read(c, c.oarg(1));
+    std::string cls = obj ? c.objc_class_name_at(c.mem.read32(obj)) : "";
+    if (cls == "NSNumber") defaults_put(c, "i" + key, std::to_string((int32_t)c.mem.read32(obj + 4)));
+    else defaults_put(c, "s" + key, nsstring_read(c, obj));
+    c.ret(0);
+  };
+  F["NSUserDefaults|stringForKey:"] = [](Core& c) {
+    std::string v = defaults_get(c, "s" + nsstring_read(c, c.oarg(0)));
+    c.ret(v.empty() ? 0 : nsstring(c, v));
+  };
+  F["NSUserDefaults|integerForKey:"] = [](Core& c) {
+    c.ret((uint32_t)atoi(defaults_get(c, "i" + nsstring_read(c, c.oarg(0))).c_str()));
+  };
+  F["NSUserDefaults|intForKey:"] = F["NSUserDefaults|integerForKey:"];
+  F["NSUserDefaults|boolForKey:"] = [](Core& c) {
+    c.ret(defaults_get(c, "b" + nsstring_read(c, c.oarg(0))) == "1");
+  };
+  F["NSUserDefaults|floatForKey:"] = [](Core& c) {
+    c.ret((uint32_t)atoi(defaults_get(c, "f" + nsstring_read(c, c.oarg(0))).c_str()));
+  };
+  F["NSUserDefaults|doubleForKey:"] = [](Core& c) {
+    std::string v = defaults_get(c, "s" + nsstring_read(c, c.oarg(0)));
+    uint64_t d = v.empty() ? 0 : (uint64_t)atoll(v.c_str());
+    c.ret((uint32_t)d);
+  };
+  F["NSUserDefaults|objectForKey:"] = [](Core& c) {
+    std::string key = nsstring_read(c, c.oarg(0));
+    std::string v = defaults_get(c, "s" + key);
+    if (!v.empty()) { c.ret(nsstring(c, v)); return; }
+    std::string i = defaults_get(c, "i" + key);
+    if (i.empty()) { c.ret(0); return; }
+    uint32_t o = c.objc_new_object("NSNumber", 8);
+    c.mem.write32(o + 4, (uint32_t)atoi(i.c_str()));
+    c.ret(o);
+  };
+  F["NSUserDefaults|removeObjectForKey:"] = [](Core& c) {
+    std::string key = nsstring_read(c, c.oarg(0));
+    for (const char* t : {"s", "i", "b", "f"}) defaults_erase(c, std::string(t) + key);
+    c.ret(0);
+  };
+  F["NSUserDefaults|synchronize"] = [](Core& c) { defaults_save(c); c.ret(1); };
+  F["NSUserDefaults|registerDefaults:"] = [](Core& c) { c.ret(0); };
+
+  F["NSUserDefaults|standardUserDefaults"] = [](Core& c) {
+    static uint32_t shared = 0;
+    if (!shared) shared = c.objc_new_object("NSUserDefaults", 8);
+    c.ret(shared);
+  };
+  F["NSUserDefaults|init"] = [](Core& c) { c.ret(c.arg(0)); };
+  F["NSUserDefaults|alloc"] = [](Core& c) { c.ret(c.objc_new_object("NSUserDefaults", 8)); };
   // ---- CoreGraphics / UIKit drawing
   F["_UIGraphicsPushContext"] = [](Core& c) { c.ret(0); };
   F["_UIGraphicsPopContext"] = [](Core& c) { c.ret(0); };
