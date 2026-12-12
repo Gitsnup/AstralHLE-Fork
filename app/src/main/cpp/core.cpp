@@ -2,6 +2,9 @@
 #include "gles.h"
 #include <cstdio>
 #include <cstdlib>
+#include <csignal>
+#include <fcntl.h>
+#include <unistd.h>
 #include <fstream>
 #include <sstream>
 #include <algorithm>
@@ -23,6 +26,51 @@ Core::Core() {
 }
 
 float bits_to_float(uint32_t v) { float f; memcpy(&f, &v, 4); return f; }
+
+// ---- crash trail
+namespace {
+int g_trail_fd = -1;
+std::string g_trail_path;
+
+// Only async-signal-safe calls here: one write of a short fixed message, then
+// let the fault kill the process the normal way.
+void trail_fault(int sig) {
+  char buf[64];
+  int n = snprintf(buf, sizeof buf, "\nFAULT: signal %d (fatal)\n", sig);
+  if (g_trail_fd >= 0 && n > 0) { ssize_t w = write(g_trail_fd, buf, (size_t)n); (void)w; }
+  signal(sig, SIG_DFL);
+  raise(sig);
+}
+}  // namespace
+
+void crash_trail_start(const std::string& dir) {
+  crash_trail_clear();
+  if (dir.empty()) return;
+  std::string path = dir + "/crash.txt";
+  int fd = open(path.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+  if (fd < 0) return;
+  g_trail_fd = fd;
+  g_trail_path = path;
+  for (int sig : {SIGSEGV, SIGBUS, SIGABRT, SIGILL, SIGFPE}) signal(sig, trail_fault);
+}
+
+void crash_trail_beat(uint64_t frame, const std::string& tail) {
+  if (g_trail_fd < 0) return;
+  std::string text = "\n--- frame " + std::to_string(frame) + " ---\n" +
+                     (tail.size() > 1500 ? tail.substr(tail.size() - 1500) : tail) + "\n";
+  const char* p = text.data();
+  size_t left = text.size();
+  while (left) {
+    ssize_t n = write(g_trail_fd, p, left);
+    if (n <= 0) break;
+    p += n; left -= (size_t)n;
+  }
+}
+
+void crash_trail_clear() {
+  if (g_trail_fd >= 0) { close(g_trail_fd); g_trail_fd = -1; }
+  if (!g_trail_path.empty()) { unlink(g_trail_path.c_str()); g_trail_path.clear(); }
+}
 
 uint32_t Core::guest_alloc(uint32_t size) {
   uint32_t sz = (size + 15) & ~15u; if (!sz) sz = 16;

@@ -303,6 +303,14 @@ bool read_plist_string(const std::string& path, const std::string& key, std::str
 // class is the passed owner (so outlet connections land on it) instead of a new object.
 // Finds a nib in the bundle root or in one of its language folders.
 bool nib_path(Core& c, const std::string& name, std::string& out);
+
+// A crash kills the app before it can print a report. The crash trail writes the
+// last log lines to <dir>/crash.txt while the game runs, and the fault handler
+// adds the signal number. A clean end removes the file, so a file left behind
+// means the last run died.
+void crash_trail_start(const std::string& dir);
+void crash_trail_beat(uint64_t frame, const std::string& tail);
+void crash_trail_clear();
 bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_view,
               const std::string& owner_class = std::string(), uint32_t* out_window = nullptr);
 

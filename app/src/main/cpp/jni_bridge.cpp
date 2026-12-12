@@ -73,6 +73,7 @@ Java_com_astralhle_app_AstralCore_sessionStart(JNIEnv* env, jclass, jstring exec
     std::string exe(path ? path : "");
     g_session = new astral::Core();
     setup_core(*g_session, exe, dev, box, ramLimitMb, forceRun, fps);
+    astral::crash_trail_start(g_session->sandbox_dir);
     ok = g_session->start_session(exe, (uint64_t)maxInsns);
   } catch (...) {
     ok = false;
@@ -87,7 +88,12 @@ extern "C" JNIEXPORT jboolean JNICALL
 Java_com_astralhle_app_AstralCore_sessionStep(JNIEnv*, jclass) {
   if (!g_session) return JNI_FALSE;
   try {
-    return g_session->step_frame() ? JNI_TRUE : JNI_FALSE;
+    bool ok = g_session->step_frame();
+    if (ok && g_session->frames_run % 60 == 0) {
+      const std::string& log = g_session->log;
+      astral::crash_trail_beat(g_session->frames_run, log);
+    }
+    return ok ? JNI_TRUE : JNI_FALSE;
   } catch (...) {
     return JNI_FALSE;
   }
@@ -168,6 +174,7 @@ Java_com_astralhle_app_AstralCore_sessionReport(JNIEnv* env, jclass) {
 
 extern "C" JNIEXPORT void JNICALL
 Java_com_astralhle_app_AstralCore_sessionEnd(JNIEnv*, jclass) {
+  astral::crash_trail_clear();
   delete g_session;
   g_session = nullptr;
 }
