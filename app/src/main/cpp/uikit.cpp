@@ -225,8 +225,9 @@ void Core::tap_controls(float x, float y) {
       std::string n = objc_class_name_at(mem.read32(v));
       if (n.empty()) { auto it = objc_obj_class.find(v); if (it != objc_obj_class.end()) n = it->second; }
       unsigned hid = mem.read32(v + 24);
-      fprintf(stderr, "%*sview %s %08x %.0f,%.0f %.0fx%.0f hid=%u targets=%zu\n", depth * 2 + 2, "", n.c_str(), v, r[0], r[1], r[2], r[3], hid,
-              control_targets.count(v));
+      if (x >= r[0] && y >= r[1] && x < r[0] + r[2] && y < r[1] + r[3])
+        fprintf(stderr, "  tap %s %08x %.0f,%.0f %.0fx%.0f hid=%u targets=%zu\n", n.c_str(), v, r[0], r[1], r[2], r[3], hid,
+                control_targets.count(v));
       auto it = view_subviews.find(v);
       if (it == view_subviews.end() || depth > 3) return;
       for (uint32_t sv : it->second) dump(sv, depth + 1);

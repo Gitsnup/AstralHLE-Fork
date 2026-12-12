@@ -105,9 +105,6 @@ class Core {
   std::vector<uint8_t> ui_fb;                     // RGBA8888, top row first
   // A window behind an OpenGL view is not painted: the GL picture is the screen.
   bool ui_skip_window_bg = false;
-  // A view can be turned by -setTransform:. A quarter turn of the window turns
-  // the GL picture with it when the app composes the frame.
-  std::unordered_map<uint32_t, std::array<float, 6>> view_xform;
   // UIControl target/action pairs: a tap on a button runs its action.
   struct ControlTarget { uint32_t target = 0; std::string sel; };
   std::unordered_map<uint32_t, std::vector<ControlTarget>> control_targets;

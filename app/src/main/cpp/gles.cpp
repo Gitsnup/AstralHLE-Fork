@@ -692,7 +692,10 @@ void install_gl_hle(Core& c) {
   F["_glDisableClientState"] = F["_glDisable"];
   F["_glBlendFunc"] = [&](Core& c) { g.blend_src = c.arg(0); g.blend_dst = c.arg(1); c.ret(0); };
   F["_glBindTexture"] = [&](Core& c) {
-    if (gl_dbg()) fprintf(stderr, "GL bindtex t=%x id=%u\n", c.arg(0), c.arg(1)); g.cur_tex = c.arg(1); c.ret(0); };
+    if (gl_dbg()) fprintf(stderr, "GL bindtex t=%x id=%u\n", c.arg(0), c.arg(1));
+    g.cur_tex = c.arg(1);
+    c.ret(0);
+  };
   F["_glTexParameteri"] = [&](Core& c) { gl_tex_param(g, c.arg(1), c.arg(2)); c.ret(0); };
   F["_glTexParameterf"] = F["_glTexParameteri"];
   F["_glTexEnvi"] = [&](Core& c) { if (c.arg(1) == 0x1C00) g.tex_env_mode = c.arg(2); c.ret(0); };

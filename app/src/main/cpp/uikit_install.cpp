@@ -227,22 +227,10 @@ void install_uikit_hle(Core& core) {
   F["UIView|isUserInteractionEnabled"] = [](Core& c) { c.ret(1); };
   F["UIView|isMultipleTouchEnabled"] = [](Core& c) { c.ret(0); };
   F["UIView|isExclusiveTouch"] = [](Core& c) { c.ret(0); };
-  F["UIView|setTransform:"] = [](Core& c) {
-    uint32_t self = c.cpu.r[0];
-    for (int i = 0; i < 6; i++) c.view_xform[self][(size_t)i] = fbits(c.arg(1 + i));
-    if (getenv("ASTRAL_TRACE")) {
-      std::string cls = c.objc_class_name_at(c.mem.read32(self));
-      fprintf(stderr, "[dbg] setTransform %s %08x = [%.2f %.2f %.2f %.2f %.1f %.1f]\n", cls.c_str(), self,
-              c.view_xform[self][0], c.view_xform[self][1], c.view_xform[self][2], c.view_xform[self][3],
-              c.view_xform[self][4], c.view_xform[self][5]);
-    }
-    c.ret(0);
-  };
   F["UIView|transform"] = [](Core& c) {
-    uint32_t d = c.objc_stret_dest, self = c.cpu.r[0];
+    uint32_t d = c.objc_stret_dest;
     if (!d) return;
-    const auto& t = c.view_xform[self];
-    for (int i = 0; i < 6; i++) c.mem.write32(d + i * 4, b32(t[(size_t)i]));
+    for (int i = 0; i < 6; i++) c.mem.write32(d + i * 4, b32(i == 0 || i == 3 ? 1.0f : 0.0f));
   };
   for (const char* n : {"UIView|addSubview:", "UIView|insertSubview:atIndex:", "UIView|insertSubview:aboveSubview:",
                         "UIView|insertSubview:belowSubview:", "UIView|bringSubviewToFront:", "UIView|sendSubviewToBack:",
@@ -250,7 +238,7 @@ void install_uikit_hle(Core& core) {
                         "UIView|setNeedsLayout", "UIView|layoutSubviews", "UIView|layoutIfNeeded", "UIView|drawRect:",
                         "UIView|setAutoresizingMask:", "UIView|setContentMode:", "UIView|setClipsToBounds:",
                         "UIView|setUserInteractionEnabled:", "UIView|setMultipleTouchEnabled:", "UIView|setExclusiveTouch:",
-                        "UIView|sizeToFit", "UIView|setContentStretch:", "UIView|setClearsContextBeforeDrawing:"})
+                        "UIView|setTransform:", "UIView|sizeToFit", "UIView|setContentStretch:", "UIView|setClearsContextBeforeDrawing:"})
     F[n] = [](Core& c) { c.ret(0); };
   F["UIView|addSubview:"] = [](Core& c) {
     uint32_t self = c.cpu.r[0], sub = c.oarg(0);

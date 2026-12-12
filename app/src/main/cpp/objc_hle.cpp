@@ -252,7 +252,6 @@ void install_objc_hle(Core& core) {
   F["NSBundle|loadNibNamed:owner:"] = [](Core& c) {
     std::string name = nsstring_read(c, c.oarg(0));
     uint32_t owner = c.oarg(1);
-    std::string dir = c.bundle_dir.empty() ? c.game_dir : c.bundle_dir;
     if (name.size() > 4 && name.compare(name.size() - 4, 4, ".nib") == 0) name.resize(name.size() - 4);
     uint32_t view = 0;
     std::string path;
