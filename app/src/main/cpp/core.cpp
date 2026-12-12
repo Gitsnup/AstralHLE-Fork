@@ -243,11 +243,29 @@ bool Core::load_file(const std::string& path) {
   if (info.cputype != 12) { log += "Unsupported CPU type\n"; return false; }
   if (info.has_crypt && info.cryptid) { log += "This binary is still encrypted (FairPlay). A decrypted IPA is needed.\n"; return false; }
   size_t base = info.slice_off;
+  std::string image;
   for (auto& s : info.segs) {
     if (s.name == "__PAGEZERO" || s.vmsize == 0) continue;
     mem.map(s.vmaddr, s.vmsize);
-    if (s.filesize && base + s.fileoff + s.filesize <= f.size()) mem.write_bytes(s.vmaddr, f.data() + base + s.fileoff, s.filesize);
+    bool copied = true;
+    if (s.filesize) {
+      // Copy what the file holds, even when it is shorter than the header says:
+      // the part that is there is better than zeros in the whole segment.
+      size_t start = base + s.fileoff;
+      if (start < f.size()) {
+        size_t have = f.size() - start;
+        size_t n = s.filesize < have ? s.filesize : have;
+        mem.write_bytes(s.vmaddr, f.data() + start, n);
+        copied = n == s.filesize;
+      } else copied = false;
+    }
+    char b[120];
+    snprintf(b, sizeof b, " %s %06x@%08x%s", s.name.c_str(), s.filesize, s.vmaddr, copied ? "" : "(short file)");
+    image += b;
   }
+  // Name every segment and its size: a segment the loader could not copy
+  // leaves zeros that a game only shows much later (an exception table, say).
+  log += "Image: " + image + " (file " + std::to_string(f.size()) + " bytes)\n";
   mem.map(0xFFFF4000u, 0x1000);   // commpage
   file_bytes_ = f;
   // iOS starts from the nib named in Info.plist (NSMainNibFile). Read it here so the

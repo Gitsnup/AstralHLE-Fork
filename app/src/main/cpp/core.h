@@ -75,6 +75,7 @@ class Core {
   // exception the guest threw, for a report that ends inside the throw.
   std::map<uint32_t, uint32_t> sjlj_heads;
   std::string throw_type, throw_from;
+  std::string eh_reason;   // why the last setjmp frame was rejected (report)
   // A thread the game started (NSThread or pthread_create). It gets its own
   // stack and one slice of emulated time per frame, so its own loop shares our
   // frame loop instead of blocking it.

@@ -71,7 +71,8 @@ static uint32_t eh_value(Core& c, uint8_t enc, uint32_t& p, uint32_t field) {
 // catch index the handler reads back.
 static bool eh_frame_handler(Core& c, uint32_t lsda, int32_t site, uint32_t type,
                              uint32_t& pad, uint32_t& value) {
-  if (site <= 0) return false;              // -1 means no action, 0 means terminate
+  c.eh_reason.clear();
+  if (site <= 0) { c.eh_reason = "no call site"; return false; }   // -1 means no action, 0 means terminate
   uint32_t p = lsda;
   uint8_t lp_enc = c.mem.read8(p++);
   if (lp_enc != 0xff) eh_value(c, lp_enc, p, lsda);
@@ -82,7 +83,7 @@ static bool eh_frame_handler(Core& c, uint32_t lsda, int32_t site, uint32_t type
   uint32_t action_table = p + eh_uleb(c, p);
   uint32_t cs_lp = 0, cs_action = 0;
   for (int32_t i = 0; i < site; i++) {
-    if (p >= action_table) return false;
+    if (p >= action_table) { c.eh_reason = "call-site table ran out"; return false; }
     cs_lp = eh_uleb(c, p);
     cs_action = eh_uleb(c, p);
   }
@@ -90,7 +91,7 @@ static bool eh_frame_handler(Core& c, uint32_t lsda, int32_t site, uint32_t type
   // The landing pad number stored here is one less than the pad itself, so zero
   // is a real pad. A site without an action only runs cleanups, and this core
   // does not run those.
-  if (!cs_action) return false;
+  if (!cs_action) { c.eh_reason = "pad " + std::to_string(cs_lp) + " runs cleanups only"; return false; }
   uint32_t ap = action_table + cs_action - 1;
   for (int guard = 0; guard < 32; guard++) {
     int32_t filter = eh_sleb(c, ap);
@@ -102,19 +103,25 @@ static bool eh_frame_handler(Core& c, uint32_t lsda, int32_t site, uint32_t type
         ti = eh_value(c, tt_enc, q, q);
       }
       bool match = ti == 0;                 // no type entry: catch (...)
+      std::string caught;
       if (!match && type) {
         // The same class in another file has a different typeinfo pointer but
         // the same name, so compare the names.
-        std::string a = c.mem.cstring(c.mem.read32(ti + 4), 200);
+        caught = c.mem.cstring(c.mem.read32(ti + 4), 200);
         std::string b = c.mem.cstring(c.mem.read32(type + 4), 200);
-        match = !a.empty() && a == b;
-        if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "    catch %s vs %s -> %d\n", a.c_str(), b.c_str(), (int)match);
+        match = !caught.empty() && caught == b;
+        if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "    catch %s vs %s -> %d\n", caught.c_str(), b.c_str(), (int)match);
       }
       if (match) { pad = cs_lp; value = (uint32_t)filter; return true; }
+      char why[120];
+      snprintf(why, sizeof why, "catch %u is type %s (ti=%08x), not the thrown type", (unsigned)filter,
+               caught.empty() ? "?" : caught.c_str(), ti);
+      c.eh_reason = why;
     }
     if (!disp) return false;
     ap = (uint32_t)((int32_t)ap + disp);
   }
+  if (c.eh_reason.empty()) c.eh_reason = "no catch action";
   return false;
 }
 // Returns to the frame that owns FC, the way longjmp (fc->jbuf, 1) does.
@@ -313,38 +320,46 @@ void install_objc_hle_runtime(Fwd& F) {
     uint32_t ue = exc - 24;
     if (c.mem.read32(ue) != type) ue = exc - 20;
     if (c.mem.read32(ue) != type) ue = exc - 24;
+    std::string walked;   // one line per frame, with the reason it did not catch
     for (uint32_t fc = c.sjlj_heads[c.eh_thread_key]; fc; fc = c.mem.read32(fc)) {
       uint32_t lsda = c.mem.read32(fc + 28);
       if (!lsda) continue;
       int32_t site = (int32_t)c.mem.read32(fc + 4);
       if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "EH fc=%08x site=%d lsda=%08x\n", fc, site, lsda);
       uint32_t pad = 0, value = 0;
-      if (!eh_frame_handler(c, lsda, site, type, pad, value)) continue;
+      c.eh_reason.clear();
+      if (!eh_frame_handler(c, lsda, site, type, pad, value)) {
+        // The header words say whether the table was even readable.
+        char b[200];
+        snprintf(b, sizeof b, "\n[cxa]   fc=%08x site=%d lsda=%08x [%08x %08x %08x] %s", fc, site, lsda,
+                 c.mem.read32(lsda), c.mem.read32(lsda + 4), c.mem.read32(lsda + 8),
+                 c.eh_reason.empty() ? "no action" : c.eh_reason.c_str());
+        walked += b;
+        continue;
+      }
       // The frame's code switches on this number after the setjmp returns, and
       // the handler reads the exception back out of the record.
       c.mem.write32(fc + 4, pad);
       c.mem.write32(fc + 8, ue);            // data[0]: the exception header
       c.mem.write32(fc + 12, value);        // data[1]: the catch index
-      if (!eh_resume(c, fc)) continue;
+      if (!eh_resume(c, fc)) {
+        char b[160];
+        snprintf(b, sizeof b, "\n[cxa]   fc=%08x site=%d pad %u action %u, but the resume values are unusable",
+                 fc, site, pad, value);
+        walked += b;
+        continue;
+      }
       c.sjlj_heads[c.eh_thread_key] = fc;
       return;
     }
-    // No frame of this context catches it. Write the chain that was walked into
-    // the report: on a phone there is no other way to see why the walk failed.
+    // No frame of this context catches it. Write the walk into the report: on a
+    // phone there is no other way to see why the search failed.
     {
-      std::string chain;
-      uint32_t fc = c.sjlj_heads[c.eh_thread_key];
-      for (int i = 0; i < 16 && fc; i++, fc = c.mem.read32(fc)) {
-        char b[96];
-        snprintf(b, sizeof b, "\n[cxa]   frame %d fc=%08x site=%d lsda=%08x", i, fc,
-                 (int32_t)c.mem.read32(fc + 4), c.mem.read32(fc + 28));
-        chain += b;
-      }
       char b[160];
       snprintf(b, sizeof b, "\n[cxa] no handler for '%s' thrown from %s, context %u:",
                c.throw_type.c_str(), c.throw_from.c_str(), c.eh_thread_key);
       c.log += b;
-      c.log += chain.empty() ? " chain is empty" : chain;
+      c.log += walked.empty() ? " chain is empty" : walked;
     }
     std::string what = "C++ exception thrown";
     if (type) {
