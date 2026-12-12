@@ -32,6 +32,7 @@ class Core {
   uint32_t ram_limit_mb = 256;              // cap for the game's heap (malloc returns NULL beyond it)
   bool ram_limit_hit = false;
   std::string last_imp;
+  std::string msg_import;                   // name of the last *_objc_msgSend* import that ran
   bool assert_nonfatal = false;              // bring-up mode: ___assert_rtn logs and continues
   std::string last_assert;                   // last assertion text (repeats stop the game)
   int assert_repeats = 0;
@@ -54,6 +55,7 @@ class Core {
   std::string anim_stop_sel;
   uint32_t ns_notif_center = 0, ns_bundle_main = 0, ns_file_mgr = 0;
   uint32_t ns_device = 0, ns_accelerometer = 0;
+  uint32_t ns_shared_generic = 0;           // stand-in for NSURLCache and the cookie store
   // A thread the game started (NSThread or pthread_create). It gets its own
   // stack and one slice of emulated time per frame, so its own loop shares our
   // frame loop instead of blocking it.

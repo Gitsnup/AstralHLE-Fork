@@ -152,6 +152,14 @@ std::string Core::objc_class_name_at(uint32_t addr) {
   }
   auto it = objc_class_by_addr.find(addr);
   if (it != objc_class_by_addr.end()) return it->second;
+  // A class struct whose metaclass field was empty when it was parsed is not in
+  // the reverse map. Fill it the first time someone asks for that address.
+  for (auto& kv : objc_classes) {
+    if (kv.second.addr == addr || (kv.second.metaclass && kv.second.metaclass == addr)) {
+      objc_class_by_addr[addr] = kv.first;
+      return kv.first;
+    }
+  }
   return std::string();
 }
 
@@ -204,6 +212,28 @@ bool Core::objc_responds_to(const std::string& cls, const std::string& sel) {
 }
 
 int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
+  // A game sometimes hands objc_msgSend a pointer to the object instead of the
+  // object (a C++ reference to an id, or a struct that starts with the object).
+  // Follow that pointer while it leads to a class we know. A super send reads
+  // its receiver from an objc_super struct, and that field can be such a slot
+  // too, so this runs for super sends as well.
+  bool followed = false;
+  for (int hop = 0; hop < 2 && self; hop++) {
+    if (!mem.mapped(self)) break;
+    uint32_t isa = mem.read32(self);
+    if (!objc_class_name_at(isa).empty()) break;              // a real object
+    if (isa < 0x1000 || isa >= 0xF0000000u || !mem.mapped(isa)) break;
+    std::string n = objc_class_name_at(mem.read32(isa));
+    if (n.empty()) break;                                     // not an object either
+    // Only follow it when that object is the one that answers the message.
+    if (!objc_responds_to(n, mem.cstring(sel_ptr, 200))) break;
+    self = isa;
+    followed = true;
+  }
+  // A super send starts its lookup at the class the caller named. When the
+  // receiver came from such a slot, that class is not the real one, so start
+  // from the superclass of the object we found instead.
+  if (followed && super_start) super_start = objc_superclass(mem.read32(self));
   // Fast path: a message that was resolved before costs one hash lookup. The
   // selector string and the class-chain walk only run the first time.
   const uint32_t isa = self ? mem.read32(self) : 0;
@@ -275,6 +305,7 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   if (cls.empty()) {
     if (force_run) {
       if (objc_missed.size() < 64) objc_missed.push_back("(receiver " + hex(self) + ")|" + sel);
+      if (getenv("ASTRAL_MSGS")) fprintf(stderr, "UNK self=%08x isa=%08x sel=%s\n", self, mem.read32(self), sel.c_str());
       cpu.r[0] = 0;
       return 1;
     }

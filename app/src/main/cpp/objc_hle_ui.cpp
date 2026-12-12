@@ -121,7 +121,7 @@ bool Core::run_frame() {
     std::vector<MainCall> q;
     q.swap(main_queue);
     frame_call = true;
-    nested_cap = 4000000;                 // a posted loop gives the frame back
+    nested_cap = 40000000;                 // a posted loop gives the frame back
     for (auto& mc : q) {
       objc_call(mc.target, mem.cstring(mc.sel, 120), { mc.arg });
       if (exited) break;

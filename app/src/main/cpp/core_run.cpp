@@ -46,6 +46,7 @@ bool Core::dispatch_trap() {
     // objc_msgSendSuper2 passes the receiver's own class; lookup starts at its superclass.
     if (super2 && start) start = objc_superclass(start);
     if (env_trace && objc_trace.size() < 3000) objc_trace.push_back("sel:" + mem.cstring(sel, 80));
+    if (getenv("ASTRAL_MSGS")) msg_import = name;
     int r = objc_send(self, sel, start);
     if (r == 0 || exited) return false;
     if (r == 2) return true;   // jumped into a guest IMP: run it, lr still points at the caller

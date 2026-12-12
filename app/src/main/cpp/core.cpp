@@ -35,7 +35,17 @@ uint32_t Core::guest_alloc(uint32_t size) {
   mem.write32(p - 8, sz);
   return p;
 }
-void Core::guest_free(uint32_t p) { if (!p) return; uint32_t sz = mem.read32(p - 8); if (live_bytes_ >= sz) live_bytes_ -= sz; free_lists_[sz].push_back(p); }
+void Core::guest_free(uint32_t p) {
+  // Only a block we handed out goes back on the list. A guest also frees
+  // pointers that came from elsewhere, and a wrong size would make the
+  // allocator hand out a block that is still in use.
+  if (p < 0x40000010u || p >= heap_ptr_) return;
+  uint32_t sz = mem.read32(p - 8);
+  if (sz < 16 || (sz & 15u)) return;
+  if ((uint64_t)p + sz > (uint64_t)heap_ptr_) return;
+  if (live_bytes_ >= sz) live_bytes_ -= sz;
+  free_lists_[sz].push_back(p);
+}
 uint32_t Core::alloc_cstr(const std::string& s) {
   uint32_t p = guest_alloc((uint32_t)s.size() + 1);
   mem.write_bytes(p, s.c_str(), s.size() + 1); return p;

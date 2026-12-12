@@ -125,6 +125,34 @@ void install_objc_hle_data(Fwd& F) {
   F["NSArray|lastObject"] = [](Core& c) { uint32_t n = c.mem.read32(c.cpu.r[0] + 4); c.ret(n ? c.mem.read32(c.mem.read32(c.cpu.r[0] + 8) + (n - 1) * 4) : 0); };
   F["NSArray|firstObject"] = F["NSArray|lastObject"];
   F["NSMutableArray|addObject:"] = [](Core& c) { nsarray_append(c, c.cpu.r[0], c.oarg(0)); c.ret(0); };
+  F["NSArray|addObject:"] = F["NSMutableArray|addObject:"];
+  F["NSMutableArray|arrayWithCapacity:"] = [](Core& c) { c.ret(nsarray(c, {})); };
+  F["NSMutableArray|array"] = F["NSMutableArray|arrayWithCapacity:"];
+  F["NSArray|arrayWithObjects:"] = [](Core& c) {
+    // nil-terminated list of objects starting at the first argument
+    std::vector<uint32_t> v;
+    for (int i = 0; i < 64; i++) { uint32_t o = c.oarg(i); if (!o) break; v.push_back(o); }
+    c.ret(nsarray(c, v));
+  };
+  F["NSMutableDictionary|dictionaryWithCapacity:"] = [](Core& c) {
+    uint32_t o = c.objc_new_object("NSMutableDictionary", 8);
+    c.objc_dicts[o].clear();
+    c.ret(o);
+  };
+  F["NSMutableDictionary|dictionary"] = F["NSMutableDictionary|dictionaryWithCapacity:"];
+  F["NSDate|date"] = [](Core& c) { c.ret(c.objc_new_object("NSDate", 16)); };
+  F["NSDate|timeIntervalSince1970"] = [](Core& c) { c.ret((uint32_t)c.emu_time); };
+  F["NSURL|URLWithString:"] = [](Core& c) {
+    uint32_t o = c.objc_new_object("NSURL", 12);
+    c.mem.write32(o + 8, c.oarg(0));
+    c.ret(o);
+  };
+  F["NSURL|absoluteString"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 8)); };
+  F["NSURLCache|sharedURLCache"] = [](Core& c) {
+    if (!c.ns_shared_generic) c.ns_shared_generic = c.objc_new_object("NSURLCache", 8);
+    c.ret(c.ns_shared_generic);
+  };
+  F["NSHTTPCookieStorage|sharedHTTPCookieStorage"] = F["NSURLCache|sharedURLCache"];
   F["NSMutableArray|removeAllObjects"] = [](Core& c) { c.mem.write32(c.cpu.r[0] + 4, 0); c.ret(0); };
 
   // ---- NSNotificationCenter / NSFileManager / UIDevice / UIAccelerometer
