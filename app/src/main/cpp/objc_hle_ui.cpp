@@ -111,6 +111,10 @@ bool Core::run_frame() {
   // lines, and a long session must not grow the log without limit.
   const size_t kLogCap = 512u * 1024u;
   auto note = [&](const std::string& s) { if (log.size() < kLogCap) log += s; };
+  // One frame of the clock, one frame of sound. The guest never waits for the
+  // device; the app drains the mixed stream from its own thread.
+  if (frame_hz) audio.mix(AudioEngine::kRate / frame_hz);
+  run_audio_callbacks();
   std::vector<uint32_t> timers = ns_timers;
   std::vector<uint32_t> keep;
   // One frame is one 1/frame_hz step of emulated time. A timer fires only when
@@ -186,6 +190,14 @@ bool Core::run_frame() {
   if (touch_down_pending) { evs.push_back({frames_run, touch_x, touch_y, 0}); touch_down_pending = false; touch_down = true; }
   if (touch_moved) { evs.push_back({frames_run, touch_x, touch_y, 1}); touch_moved = false; }
   if (touch_up_pending) { evs.push_back({frames_run, touch_x, touch_y, 2}); touch_up_pending = false; touch_down = false; }
+  // A press on a stored UIControl action runs it first: buttons in a message
+  // box are UIKit views over a GL view, and the GL view would take the tap.
+  for (auto& e : evs) {
+    if (e.phase != 0) continue;
+    tap_controls(e.x, e.y);
+    if (exited) break;
+  }
+  if (exited) return false;
   // Games without a view controller route touches to the application delegate
   // (it is the first responder of the window's responder chain).
   auto class_of = [&](uint32_t o) {

@@ -130,6 +130,35 @@ Java_com_astralhle_app_AstralCore_sessionTouch(JNIEnv*, jclass, jfloat x, jfloat
   else g_session->post_touch_up((float)x, (float)y);
 }
 
+// ---- sound: the app drains the mixed stream into an AudioTrack.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_astralhle_app_AstralCore_sessionAudioRate(JNIEnv*, jclass) {
+  return g_session ? (jint)astral::AudioEngine::kRate : 0;
+}
+
+extern "C" JNIEXPORT jint JNICALL
+Java_com_astralhle_app_AstralCore_sessionAudioChannels(JNIEnv*, jclass) {
+  return g_session ? (jint)astral::AudioEngine::kChannels : 0;
+}
+
+// Copies up to out.length interleaved 16-bit samples; returns how many were written.
+extern "C" JNIEXPORT jint JNICALL
+Java_com_astralhle_app_AstralCore_sessionAudioRead(JNIEnv* env, jclass, jshortArray out) {
+  if (!g_session || !out) return 0;
+  jsize len = env->GetArrayLength(out);
+  if (len <= 0) return 0;
+  jshort* p = env->GetShortArrayElements(out, nullptr);
+  if (!p) return 0;
+  uint32_t n = 0;
+  try {
+    n = g_session->audio.read((int16_t*)p, (uint32_t)len);
+  } catch (...) {
+    n = 0;
+  }
+  env->ReleaseShortArrayElements(out, p, 0);
+  return (jint)n;
+}
+
 extern "C" JNIEXPORT jstring JNICALL
 Java_com_astralhle_app_AstralCore_sessionReport(JNIEnv* env, jclass) {
   std::string report = g_session ? g_session->session_report() : std::string("The core is not running.");

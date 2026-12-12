@@ -5,6 +5,9 @@ import android.content.Context
 import android.graphics.*
 import android.graphics.drawable.GradientDrawable
 import android.content.pm.ActivityInfo
+import android.media.AudioFormat
+import android.media.AudioManager
+import android.media.AudioTrack
 import android.os.Bundle
 import android.content.ClipData
 import android.content.ClipboardManager
@@ -42,6 +45,8 @@ class GameActivity : Activity() {
     private var menu: GlassLabel? = null
     private var menuShot: GlassLabel? = null
     @Volatile private var closing = false
+    private var audioTrack: AudioTrack? = null
+    private var audioThread: Thread? = null
     private var fullReport = ""
     private val smooth = PathInterpolator(0.2f, 0f, 0f, 1f)
     private val dens get() = resources.displayMetrics.density
@@ -125,6 +130,7 @@ class GameActivity : Activity() {
                     !AstralCore.ensureLoaded() -> "The native core could not be loaded: " + AstralCore.error()
                     exeFile == null -> "Could not read the game's executable from the IPA."
                     AstralCore.sessionStart(exeFile.path, Options.deviceIds[Prefs.deviceIndex(this)], BOOT_INSNS, Ram.limitMb(this), Prefs.forceRun(this), Prefs.fpsCap(this), sandboxOf(this, game)) -> {
+                        startAudio()
                         val w = AstralCore.sessionWidth()
                         val h = AstralCore.sessionHeight()
                         val frameMs = (1000L / Prefs.fpsCap(this)).coerceAtLeast(1L)
@@ -188,6 +194,38 @@ class GameActivity : Activity() {
                 reportPanel.visibility = View.VISIBLE; reportPanel.alpha = 1f
             }
         }.start()
+    }
+
+    /** Plays the mixed sound of the core: a streaming AudioTrack and one reader thread. */
+    private fun startAudio() {
+        if (!AstralCore.ensureLoaded()) return
+        val rate = AstralCore.sessionAudioRate()
+        val ch = AstralCore.sessionAudioChannels()
+        if (rate <= 0 || ch <= 0) return
+        val channels = if (ch == 2) AudioFormat.CHANNEL_OUT_STEREO else AudioFormat.CHANNEL_OUT_MONO
+        val minBuf = AudioTrack.getMinBufferSize(rate, channels, AudioFormat.ENCODING_PCM_16BIT)
+        if (minBuf <= 0) return
+        val track = try { AudioTrack(AudioManager.STREAM_MUSIC, rate, channels, AudioFormat.ENCODING_PCM_16BIT, minBuf * 2, AudioTrack.MODE_STREAM) } catch (t: Throwable) { null }
+        if (track == null || track.state != AudioTrack.STATE_INITIALIZED) { track?.release(); return }
+        track.play()
+        audioTrack = track
+        audioThread = Thread {
+            val buf = ShortArray(2048)
+            while (!closing) {
+                val n = synchronized(nativeLock) {
+                    if (AstralCore.ensureLoaded()) AstralCore.sessionAudioRead(buf) else 0
+                }
+                if (n > 0) track.write(buf, 0, n) else Thread.sleep(8)
+            }
+            try { track.pause(); track.flush() } catch (e: Exception) { }
+            track.release()
+        }.also { it.start() }
+    }
+
+    private fun stopAudio() {
+        closing = true
+        audioThread = null
+        audioTrack = null
     }
 
     private fun toggleReport() {
@@ -268,7 +306,7 @@ class GameActivity : Activity() {
     override fun onBackPressed() { closeApp() }
 
     override fun onDestroy() {
-        closing = true
+        stopAudio()
         if (AstralCore.ensureLoaded()) synchronized(nativeLock) { AstralCore.sessionEnd() }
         super.onDestroy()
     }

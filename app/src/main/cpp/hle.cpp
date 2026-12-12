@@ -211,6 +211,60 @@ void install_hle(Core& core) {
     std::string s = c.format_c(c.arg(4), 5, 0, false); uint32_t n = c.arg(1);
     if (n) { std::string t = s.substr(0, n - 1); c.mem.write_bytes(c.arg(0), t.c_str(), t.size() + 1); }
     c.ret((uint32_t)s.size()); };
+  F["_sscanf"] = [](Core& c) {
+    std::string s = c.mem.cstring(c.arg(0), 8192);
+    std::string f = c.mem.cstring(c.arg(1), 512);
+    size_t si = 0, fi = 0;
+    int slot = 2, got = 0;
+    auto space = [](char ch) { return ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r'; };
+    auto skip_ws = [&] { while (si < s.size() && space(s[si])) si++; };
+    while (fi < f.size()) {
+      if (space(f[fi])) { skip_ws(); fi++; continue; }
+      if (f[fi] != '%') {
+        if (si < s.size() && s[si] == f[fi]) { si++; fi++; continue; }
+        break;
+      }
+      fi++;
+      if (fi < f.size() && f[fi] == '%') { fi++; if (si < s.size() && s[si] == '%') si++; continue; }
+      while (fi < f.size() && (f[fi] == '*' || (f[fi] >= '0' && f[fi] <= '9') || f[fi] == 'l' || f[fi] == 'h')) {
+        if (f[fi] == '*') { c.ret(0); return; }
+        fi++;
+      }
+      if (fi >= f.size()) break;
+      char conv = f[fi++];
+      if (conv != 'c') skip_ws();
+      size_t start = si;
+      if (conv == 's' || conv == 'c') {
+        while (si < s.size() && !space(s[si])) si++;
+      } else if (conv == 'd' || conv == 'i' || conv == 'u' || conv == 'x' || conv == 'X' || conv == 'f' || conv == 'g' || conv == 'e') {
+        while (si < s.size() && (isdigit((unsigned char)s[si]) || s[si] == '-' || s[si] == '+' || s[si] == '.' ||
+                                  s[si] == 'x' || s[si] == 'X' || (tolower((unsigned char)s[si]) >= 'a' && tolower((unsigned char)s[si]) <= 'f'))) si++;
+      } else {
+        break;
+      }
+      std::string tok = s.substr(start, si - start);
+      if (tok.empty()) break;
+      uint32_t dest = c.arg(slot++);
+      if (!dest) break;
+      if (conv == 's' || conv == 'c') {
+        uint32_t n = (uint32_t)tok.size();
+        if (n > 4000) n = 4000;
+        c.mem.write_bytes(dest, tok.data(), n);
+        if (conv == 's') c.mem.write8(dest + n, 0);
+      } else if (conv == 'd' || conv == 'i') {
+        c.mem.write32(dest, (uint32_t)(int32_t)strtol(tok.c_str(), nullptr, 0));
+      } else if (conv == 'u' || conv == 'x' || conv == 'X') {
+        c.mem.write32(dest, (uint32_t)strtoul(tok.c_str(), nullptr, conv == 'u' ? 10 : 16));
+      } else {
+        float v = (float)atof(tok.c_str());
+        uint32_t b;
+        memcpy(&b, &v, 4);
+        c.mem.write32(dest, b);
+      }
+      got++;
+    }
+    c.ret((uint32_t)got);
+  };
   F["_vsnprintf"] = [](Core& c) {
     std::string s = c.format_c(c.arg(2), 0, c.arg(3), true); uint32_t n = c.arg(1);
     if (n) { std::string t = s.substr(0, n - 1); c.mem.write_bytes(c.arg(0), t.c_str(), t.size() + 1); }
@@ -435,6 +489,12 @@ void install_hle(Core& core) {
   F["___floatsisfvfp"] = [](Core& c) { ret_float(c, (float)(int32_t)c.arg(0)); };
   F["___floatunsisfvfp"] = [](Core& c) { ret_float(c, (float)c.arg(0)); };
   F["___fixdfsi"] = [](Core& c) { c.ret((uint32_t)(int32_t)bits_to_double(c.arg(0), c.arg(1))); };
+  // A double travels in two core registers, so the VFP forms read (r0, r1).
+  F["___fixdfsivfp"] = F["___fixdfsi"];
+  F["___fixunsdfsi"] = [](Core& c) { c.ret((uint32_t)bits_to_double(c.arg(0), c.arg(1))); };
+  F["___fixunsdfdivfp"] = F["___fixunsdfsi"];
+  F["___floatsidfvfp"] = [](Core& c) { ret_double(c, (double)(int32_t)c.arg(0)); };
+  F["___floatunsidfvfp"] = [](Core& c) { ret_double(c, (double)c.arg(0)); };
   F["___floatsisf"] = [](Core& c) { ret_float(c, (float)(int32_t)c.arg(0)); };
   F["___floatsidf"] = [](Core& c) { ret_double(c, (double)(int32_t)c.arg(0)); };
   // These helpers return a boolean (1 = true, 0 = false); the compiler tests the

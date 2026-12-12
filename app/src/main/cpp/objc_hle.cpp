@@ -3,6 +3,7 @@
 #include "objc_internal.h"
 #include "gles.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -125,6 +126,48 @@ void install_objc_hle(Core& core) {
     c.ret(nsstring(c, out));
   };
   F["NSString|cString"] = F["NSString|UTF8String"];
+  // The bytes of a string in a named encoding. The games ask for UTF-8 (4)
+  // or ASCII (1); the bytes are the same for the names and paths they use.
+  F["NSString|cStringUsingEncoding:"] = [](Core& c) { c.ret(c.alloc_cstr(nsstring_read(c, c.cpu.r[0]))); };
+  // CGAffineTransform is six floats and comes back through a hidden pointer
+  // in r0, so the first real argument sits in r1.
+  F["_CGAffineTransformMakeRotation"] = [](Core& c) {
+    uint32_t d = c.arg(0);
+    float a = fbits(c.arg(1));
+    float sn = sinf(a), cs = cosf(a);
+    uint32_t v[6] = { b32(cs), b32(sn), b32(-sn), b32(cs), 0, 0 };
+    for (int i = 0; i < 6; i++) c.mem.write32(d + i * 4, v[i]);
+    c.ret(d);
+  };
+  F["_CGAffineTransformMakeTranslation"] = [](Core& c) {
+    uint32_t d = c.arg(0);
+    uint32_t v[6] = { b32(1), 0, 0, b32(1), c.arg(1), c.arg(2) };
+    for (int i = 0; i < 6; i++) c.mem.write32(d + i * 4, v[i]);
+    c.ret(d);
+  };
+  F["_CGAffineTransformMakeScale"] = [](Core& c) {
+    uint32_t d = c.arg(0);
+    uint32_t v[6] = { c.arg(1), 0, 0, c.arg(2), 0, 0 };
+    for (int i = 0; i < 6; i++) c.mem.write32(d + i * 4, v[i]);
+    c.ret(d);
+  };
+  F["_CGAffineTransformConcat"] = [](Core& c) {
+    uint32_t d = c.arg(0), a = c.arg(1), b = c.arg(2);
+    float t1[6], t2[6];
+    for (int i = 0; i < 6; i++) { t1[i] = fbits(c.mem.read32(a + i * 4)); t2[i] = fbits(c.mem.read32(b + i * 4)); }
+    float r[6] = { t1[0] * t2[0] + t1[1] * t2[2], t1[0] * t2[1] + t1[1] * t2[3],
+                   t1[2] * t2[0] + t1[3] * t2[2], t1[2] * t2[1] + t1[3] * t2[3],
+                   t1[4] * t2[0] + t1[5] * t2[2] + t2[4], t1[4] * t2[1] + t1[5] * t2[3] + t2[5] };
+    for (int i = 0; i < 6; i++) c.mem.write32(d + i * 4, b32(r[i]));
+    c.ret(d);
+  };
+  F["NSDictionary|dictionaryWithContentsOfFile:"] = [](Core& c) {
+    // An empty dictionary is valid: the game checks keys and falls back to
+    // its defaults. Log the file so a missing plist is visible.
+    std::string p = nsstring_read(c, c.arg(0));
+    if (getenv("ASTRAL_XMLDBG")) c.log += "\n[plist] dictionaryWithContentsOfFile: '" + p + "'";
+    c.ret(c.objc_new_object("NSDictionary", 16));
+  };
   F["NSString|lossyCString"] = F["NSString|UTF8String"];
   F["NSString|length"] = [](Core& c) { c.ret((uint32_t)nsstring_read(c, c.cpu.r[0]).size()); };
   F["NSString|intValue"] = [](Core& c) { c.ret((uint32_t)atoi(nsstring_read(c, c.cpu.r[0]).c_str())); };

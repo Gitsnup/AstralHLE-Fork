@@ -42,6 +42,46 @@ void install_uikit_hle(Core& core) {
   sup("UIFont", "NSObject");
   sup("NSTimer", "NSObject");
 
+  // ---- UIControl: a tap runs the action it was given
+  F["UIControl|addTarget:action:forControlEvents:"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0], target = c.oarg(0), selp = c.oarg(1);
+    std::string sel = c.mem.cstring(selp, 120);
+    if (target && !sel.empty()) {
+      auto& v = c.control_targets[self];
+      for (auto& t : v) if (t.target == target && t.sel == sel) { c.ret(0); return; }
+      v.push_back({ target, sel });
+    }
+    c.ret(0);
+  };
+  F["UIControl|removeTarget:action:forControlEvents:"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0], target = c.oarg(0);
+    std::string sel = c.mem.cstring(c.oarg(1), 120);
+    auto it = c.control_targets.find(self);
+    if (it != c.control_targets.end()) {
+      auto& v = it->second;
+      for (size_t i = 0; i < v.size();) {
+        if (v[i].target == target && (sel.empty() || v[i].sel == sel)) v.erase(v.begin() + i);
+        else i++;
+      }
+    }
+    c.ret(0);
+  };
+  F["UIControl|sendActionsForControlEvents:"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0];
+    auto it = c.control_targets.find(self);
+    if (it != c.control_targets.end())
+      for (auto& t : it->second) if (t.target) c.objc_call(t.target, t.sel, { self });
+    c.ret(0);
+  };
+  F["UIControl|sendAction:to:forEvent:"] = [](Core& c) {
+    std::string sel = c.mem.cstring(c.oarg(0), 120);
+    uint32_t target = c.oarg(1);
+    if (target && !sel.empty()) c.objc_call(target, sel, { c.cpu.r[0] });
+    c.ret(1);
+  };
+  F["UIControl|allTargets"] = [](Core& c) { c.ret(0); };
+  F["UIButton|titleForState:"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 28)); };
+
   // ---- UIViewController: build the view through the game's own loadView
   F["UIViewController|view"] = [](Core& c) {
     uint32_t self = c.cpu.r[0];

@@ -442,6 +442,10 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   }
   if (!is_class) {
     if (sel == "init" || sel == "initWithZone:") { cpu.r[0] = self; return 1; }
+    // A class that has no special init keeps the receiver, as NSObject does.
+    // Programs test the result (if (self = [super initWithCoder:coder])), so a
+    // nil answer here would skip their whole set-up.
+    if (sel.rfind("init", 0) == 0) { cpu.r[0] = self; return 1; }
     if (sel == "self") { cpu.r[0] = self; return 1; }
     if (sel == "class") { cpu.r[0] = objc_class_addr(cls); return 1; }
     if (sel == "retain" || sel == "autorelease" || sel == "copy" || sel == "mutableCopy") { cpu.r[0] = self; return 1; }
@@ -457,6 +461,11 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
       return 1;
     }
     if (sel == "conformsToProtocol:") { cpu.r[0] = 1; return 1; }
+    // An archive with no stored values decodes to zero. Nib loading passes a
+    // nil coder, and programs ask it for values before they touch the screen.
+    if (cls == "NSCoder" || cls == "NSKeyedUnarchiver") {
+      if (sel.rfind("decode", 0) == 0 || sel == "containsValueForKey:") { cpu.r[0] = 0; return 1; }
+    }
   }
   bool known = std::find(objc_missed.begin(), objc_missed.end(), cls + "|" + sel) != objc_missed.end();
   if (!known && (!force_run || objc_missed.size() < 64)) objc_missed.push_back(cls + "|" + sel);

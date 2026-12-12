@@ -236,6 +236,19 @@ bool Core::step_frame() {
   return ok;
 }
 
+// AudioQueue calls a callback for each buffer it has played, so the game can
+// hand in the next piece of a stream. Run the ones that are due now.
+void Core::run_audio_callbacks() {
+  if (audio_done.empty()) return;
+  uint64_t now = audio.mixed_frames();
+  std::vector<AudioDone> due;
+  for (size_t i = 0; i < audio_done.size();) {
+    if (audio_done[i].due <= now) { due.push_back(audio_done[i]); audio_done.erase(audio_done.begin() + i); }
+    else i++;
+  }
+  for (auto& d : due) call_guest(d.cb, { d.user, d.queue, d.buffer });
+}
+
 void Core::post_touch(float x, float y) {
   touch_x = x;
   touch_y = y;
@@ -266,6 +279,7 @@ std::string Core::session_report() {
   r += "\nRun result: live session, " + std::to_string(frames_run) + " frame(s)\n";
   r += "Instructions executed: " + std::to_string(cpu.icount) + ", HLE calls: " + std::to_string(hle_calls) + "\n";
   r += "GL draws: " + std::to_string(gl_draws) + ", texImage2D: " + std::to_string(gl_teximgs) + "\n";
+  r += "Audio: " + audio.stats() + "\n";
   r += "Frames composed: " + std::to_string(ui_frames) + "\n";
   r += std::string("Force run: ") + (force_run ? "on (unimplemented calls return nil)" : "off") + "\n";
   if (!objc_missed.empty()) {

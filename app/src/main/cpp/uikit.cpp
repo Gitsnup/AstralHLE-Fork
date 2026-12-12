@@ -143,7 +143,21 @@ void draw_view(Core& c, uint32_t v, float ox, float oy) {
     draw_text(c, str_of(c, txt), x, y, w, h, cr, cg, cb, ca, fs);
   } else {
     uint32_t col = c.mem.read32(v + 28);
-    if (col) {
+    // Only a real UIColor paints. A program's own view keeps other values in
+    // the same place, and a colour test keeps that picture from being covered.
+    auto col_cls = [&](uint32_t o) {
+      std::string s = c.objc_class_name_at(c.mem.read32(o));
+      if (s.empty()) { auto it = c.objc_obj_class.find(o); if (it != c.objc_obj_class.end()) s = it->second; }
+      return s;
+    };
+    // Only the UIKit containers we model paint a background. A program's own
+    // view (EAGLView and the like) paints in OpenGL or with its own -drawRect:,
+    // which the GL framebuffer already holds.
+    static const char* kPaints[] = { "UIView", "UIWindow", "UIControl", "UIButton", "UISwitch",
+                                     "UISlider", "UISegmentedControl", "UITableViewCell", "UIProgressView" };
+    bool paints = false;
+    for (const char* p : kPaints) if (cls == p) { paints = true; break; }
+    if (col && paints && col_cls(col) == "UIColor" && !(c.ui_skip_window_bg && v == c.ui_window)) {
       uint8_t cr, cg, cb, ca; color_of(c, col, cr, cg, cb, ca);
       fill_rect(c, x, y, w, h, cr, cg, cb, ca);
     }
@@ -154,5 +168,35 @@ void draw_view(Core& c, uint32_t v, float ox, float oy) {
 }
 
 }  // namespace uikit_detail
+
+// The deepest visible view at a point, in window coordinates.
+uint32_t Core::view_hit_test(uint32_t v, float x, float y) {
+  if (!v || mem.read32(v + 24) || uikit_detail::fbits(mem.read32(v + 20)) <= 0.01f) return 0;
+  float r[4];
+  uikit_detail::get_rect(*this, v, r);
+  if (x < r[0] || y < r[1] || x >= r[0] + r[2] || y >= r[1] + r[3]) return 0;
+  auto it = view_subviews.find(v);
+  if (it != view_subviews.end())
+    for (auto sub = it->second.rbegin(); sub != it->second.rend(); ++sub) {
+      uint32_t h = view_hit_test(*sub, x, y);
+      if (h) return h;
+    }
+  return v;
+}
+
+// A tap on a control runs the actions stored by -addTarget:action:forControlEvents:.
+void Core::tap_controls(float x, float y) {
+  uint32_t hit = ui_window ? view_hit_test(ui_window, x, y) : 0;
+  for (int hop = 0; hop < 8 && hit; hop++) {
+    auto it = control_targets.find(hit);
+    if (it != control_targets.end()) {
+      for (auto& t : it->second)
+        if (t.target) objc_call(t.target, t.sel, { hit });
+      return;
+    }
+    auto sup = view_superview.find(hit);
+    hit = sup == view_superview.end() ? 0 : sup->second;
+  }
+}
 
 }  // namespace astral

@@ -160,6 +160,33 @@ uint32_t Core::symbol_addr(const std::string& name) {
   return is_data ? a : trap_addr(name);
 }
 
+// iOS runs the C++ static constructors of a binary before main. Programs keep
+// them in __mod_init_func; without this, every static object starts unbuilt.
+void Core::run_module_init() {
+  static const bool off = getenv("ASTRAL_NO_MODINIT") != nullptr;
+  if (off) return;
+  int ran = 0, bad = 0;
+  for (auto& sec : info.secs) {
+    if (sec.name != "__mod_init_func" && sec.type() != 9) continue;   // 9 = S_MOD_INIT_FUNC_POINTERS
+    for (uint32_t off2 = 0; off2 + 4 <= sec.size; off2 += 4) {
+      uint32_t fn = mem.read32(sec.addr + off2);
+      if (!fn) continue;
+      bool was_exited = exited;
+      std::string was_reason = stop_reason;
+      exited = false;
+      call_guest(fn, {});
+      ran++;
+      if (exited) {
+        bad++;
+        log += "Module initializer " + symbol_near(fn) + " stopped the run (" + stop_reason + ")\n";
+        exited = was_exited;
+        stop_reason = was_reason;
+      }
+    }
+  }
+  if (ran) log += "Ran " + std::to_string(ran) + " module initializer(s)" + (bad ? ", " + std::to_string(bad) + " stopped" : "") + "\n";
+}
+
 bool Core::load_file(const std::string& path) {
   std::ifstream in(path, std::ios::binary);
   if (!in) { log += "Cannot open " + path + "\n"; return false; }
@@ -195,6 +222,7 @@ bool Core::load_file(const std::string& path) {
   apply_section_relocs();
   load_objc_classes();
   log_objc_summary();
+  run_module_init();
   // per-game boot overrides (Touch & Go): force the loading state machine to run
   if (sound_flag_addr && mem.mapped(sound_flag_addr)) mem.write32(sound_flag_addr, 0);
   return true;

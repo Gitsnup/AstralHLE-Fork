@@ -1,5 +1,6 @@
 // AstralHLE core: loader, HLE function table and run loop.
 #pragma once
+#include "audio.h"
 #include "cpu.h"
 #include "macho.h"
 #include <functional>
@@ -102,6 +103,13 @@ class Core {
   std::unordered_map<uint32_t, std::vector<uint32_t>> view_subviews;
   std::unordered_map<uint32_t, uint32_t> view_superview;
   std::vector<uint8_t> ui_fb;                     // RGBA8888, top row first
+  // A window behind an OpenGL view is not painted: the GL picture is the screen.
+  bool ui_skip_window_bg = false;
+  // UIControl target/action pairs: a tap on a button runs its action.
+  struct ControlTarget { uint32_t target = 0; std::string sel; };
+  std::unordered_map<uint32_t, std::vector<ControlTarget>> control_targets;
+  uint32_t view_hit_test(uint32_t v, float x, float y);
+  void tap_controls(float x, float y);
   uint32_t ui_fb_w = 320, ui_fb_h = 480;
   std::vector<std::string> watch_ivars;           // outlet names sampled every 30 frames
   std::unordered_map<std::string, uint32_t> watch_objs;
@@ -161,15 +169,39 @@ class Core {
   std::unordered_map<uint32_t, std::string> objc_class_by_addr;  // class or metaclass address -> name
   std::unordered_map<uint32_t, std::string> objc_obj_class;      // HLE-created object -> class name
   std::unordered_map<uint32_t, uint32_t> objc_obj_payload;       // HLE-created object -> payload (class-specific)
-  // Loaded audio files (keyed by the guest handle cell AudioFileOpenURL returned)
+  // ---- sound: decoded files, OpenAL objects, AudioQueue streams and the mixer
+  AudioEngine audio;
   struct AudioFileInfo {
-    std::vector<uint8_t> pcm;      // raw sample data (16-bit little endian)
+    std::shared_ptr<AudioClip> clip;   // decoded, 16-bit signed
     uint32_t sample_rate = 44100;
     uint32_t channels = 1;
     uint32_t bytes_per_frame = 2;
     uint32_t bits_per_channel = 16;
   };
   std::unordered_map<uint32_t, AudioFileInfo> audio_files;
+  struct AudioQueueState {
+    uint32_t rate = 44100, channels = 1, bytes_per_frame = 2, bits = 16;
+    int voice = 0;
+    std::shared_ptr<AudioClip> clip;
+    uint32_t callback = 0, user = 0;
+  };
+  std::unordered_map<uint32_t, AudioQueueState> audio_queues;
+  // An AudioQueue buffer that has played: the game's callback refills it.
+  struct AudioDone { uint64_t due; uint32_t cb, user, queue, buffer; };
+  std::vector<AudioDone> audio_done;
+  void run_audio_callbacks();
+  std::unordered_map<uint32_t, std::shared_ptr<AudioClip>> al_buffers;
+  struct AlSource {
+    uint32_t buffer = 0;
+    float gain = 1.0f;
+    bool loop = false;
+    int voice = 0;
+  };
+  std::unordered_map<uint32_t, AlSource> al_sources;
+  std::unordered_map<uint32_t, std::shared_ptr<AudioClip>> sound_ids;
+  uint32_t next_sound_id = 1;
+  std::unordered_map<uint32_t, std::shared_ptr<AudioClip>> av_players;   // AVAudioPlayer object -> its sound
+  std::unordered_map<uint32_t, int> av_voices;
   std::unordered_map<std::string, HleFn> objc_methods;           // "Class|selector" -> HLE implementation
   std::unordered_map<std::string, std::string> objc_hle_super;   // HLE-only class -> its superclass
   std::unordered_map<std::string, std::unordered_map<std::string, uint32_t>> objc_ivars;  // class -> ivar name -> offset
@@ -196,6 +228,7 @@ class Core {
   void load_objc_classes();
   void log_objc_summary();
   bool apply_section_relocs();
+  void run_module_init();   // runs __mod_init_func (C++ static constructors)
   // Loads, runs for up to max_insns guest instructions and returns a human readable report.
   std::string run_report(const std::string& path, uint64_t max_insns);
 

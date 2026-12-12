@@ -9,6 +9,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
+#include <iterator>
 #include <string>
 #include <vector>
 
@@ -92,6 +93,217 @@ static std::string xml_unescape(const std::string& s) {
     i = e;
   }
   return o;
+}
+
+// ---- libxml2: a small element tree behind the calls a game makes.
+// The guest gets real (guest-side) xmlDoc and xmlNode pointers with the field
+// layout of libxml2, so it can pass them back and read the common fields.
+struct XmlEl {
+  std::string name, text;
+  std::vector<std::pair<std::string, std::string>> attrs;
+  std::vector<int> kids;
+};
+struct XmlDom {
+  std::vector<XmlEl> n;
+  int root = -1;
+};
+struct XmlStore {
+  std::map<uint32_t, XmlDom> docs;                    // document handle -> tree
+  std::map<uint32_t, std::pair<uint32_t, int>> node;   // node handle -> (document, index)
+};
+static XmlStore g_xml;
+
+static std::string xml_escape(const std::string& s) {
+  std::string o;
+  o.reserve(s.size());
+  for (char ch : s) {
+    switch (ch) {
+      case '&': o += "&amp;"; break;
+      case '<': o += "&lt;"; break;
+      case '>': o += "&gt;"; break;
+      case '"': o += "&quot;"; break;
+      default: o += ch;
+    }
+  }
+  return o;
+}
+
+// Reads one element, its attributes and its text, then its children.
+struct XmlParser {
+  const std::string& s;
+  size_t i = 0;
+  XmlDom d;
+  explicit XmlParser(const std::string& text) : s(text) {}
+
+  void ws() { while (i < s.size() && isspace((unsigned char)s[i])) i++; }
+  void skip_misc() {
+    for (;;) {
+      ws();
+      if (s.compare(i, 4, "<!--") == 0) { size_t e = s.find("-->", i); i = e == std::string::npos ? s.size() : e + 3; }
+      else if (s.compare(i, 2, "<?") == 0) { size_t e = s.find("?>", i); i = e == std::string::npos ? s.size() : e + 2; }
+      else if (s.compare(i, 9, "<![CDATA[") == 0) { size_t e = s.find("]]>", i); i = e == std::string::npos ? s.size() : e + 3; }
+      else if (s.compare(i, 2, "<!") == 0) { size_t e = s.find('>', i); i = e == std::string::npos ? s.size() : e + 1; }
+      else return;
+    }
+  }
+  std::string text_run() {
+    std::string t;
+    while (i < s.size() && s[i] != '<') t += s[i++];
+    return t;
+  }
+  // One start tag: the name, the attributes and whether it closes itself.
+  bool start_tag(XmlEl& el, bool& selfclose) {
+    ws();
+    if (i >= s.size() || s[i] != '<') return false;
+    i++;
+    size_t ns = i;
+    while (i < s.size() && !isspace((unsigned char)s[i]) && s[i] != '>' && s[i] != '/') i++;
+    el.name = xml_unescape(s.substr(ns, i - ns));
+    if (el.name.empty() || el.name[0] == '/' || el.name[0] == '!' || el.name[0] == '?') return false;
+    for (;;) {
+      ws();
+      if (i >= s.size()) return false;
+      if (s[i] == '>') { i++; break; }
+      if (s[i] == '/') { selfclose = true; i++; if (i < s.size() && s[i] == '>') i++; break; }
+      size_t as = i;
+      while (i < s.size() && s[i] != '=' && !isspace((unsigned char)s[i]) && s[i] != '>' && s[i] != '/') i++;
+      std::string an = s.substr(as, i - as);
+      ws();
+      std::string av;
+      if (i < s.size() && s[i] == '=') {
+        i++;
+        ws();
+        if (i < s.size() && (s[i] == '"' || s[i] == '\'')) {
+          char q = s[i++];
+          size_t vs = i;
+          while (i < s.size() && s[i] != q) i++;
+          av = s.substr(vs, i - vs);
+          if (i < s.size()) i++;
+        } else {
+          size_t vs = i;
+          while (i < s.size() && !isspace((unsigned char)s[i]) && s[i] != '>') i++;
+          av = s.substr(vs, i - vs);
+        }
+      }
+      if (!an.empty()) el.attrs.push_back({ xml_unescape(an), xml_unescape(av) });
+    }
+    return true;
+  }
+  // One element, with its children. The index of the new element is returned.
+  int element() {
+    XmlEl el;
+    bool selfclose = false;
+    if (!start_tag(el, selfclose)) return -1;
+    int self = (int)d.n.size();
+    d.n.push_back(el);
+    if (selfclose) return self;
+    std::string t;
+    for (;;) {
+      t += text_run();
+      ws();
+      if (i >= s.size()) break;
+      if (s[i] != '<') continue;
+      if (i + 1 < s.size() && s[i + 1] == '/') { size_t e = s.find('>', i); i = e == std::string::npos ? s.size() : e + 1; break; }
+      if (s.compare(i, 9, "<![CDATA[") == 0) {
+        size_t e = s.find("]]>", i);
+        t += s.substr(i + 9, (e == std::string::npos ? s.size() : e) - i - 9);
+        i = e == std::string::npos ? s.size() : e + 3;
+        continue;
+      }
+      if (s.compare(i, 4, "<!--") == 0 || s.compare(i, 2, "<?") == 0 || s.compare(i, 2, "<!") == 0) { skip_misc(); continue; }
+      int ch = element();
+      if (ch < 0) break;
+      d.n[self].kids.push_back(ch);
+    }
+    std::string tt = xml_unescape(t);
+    size_t b = tt.find_first_not_of(" \t\r\n");
+    if (b == std::string::npos) tt.clear();
+    else { size_t e2 = tt.find_last_not_of(" \t\r\n"); tt = tt.substr(b, e2 - b + 1); }
+    d.n[self].text = tt;
+    return self;
+  }
+  bool parse() {
+    skip_misc();
+    while (i < s.size() && s[i] != '<') i++;
+    if (i >= s.size()) return false;
+    int r = element();
+    d.root = r;
+    return r >= 0;
+  }
+};
+
+// One xmlNode in guest memory. The first ten fields follow libxml2, so a
+// program that reads type, name, children, parent or content sees real values.
+static uint32_t xml_node_new(Core& c, uint32_t doc, int idx) {
+  uint32_t a = c.guest_alloc(0x60);
+  for (uint32_t k = 0; k < 0x60; k += 4) c.mem.write32(a + k, 0);
+  c.mem.write32(a + 4, 1);                       // XML_ELEMENT_NODE
+  c.mem.write32(a + 32, doc);
+  g_xml.node[a] = { doc, idx };
+  return a;
+}
+static uint32_t xml_build(Core& c, const XmlDom& d, int idx, uint32_t doc, uint32_t parent) {
+  const XmlEl& e = d.n[(size_t)idx];
+  uint32_t a = xml_node_new(c, doc, idx);
+  c.mem.write32(a + 8, c.alloc_cstr(e.name));
+  c.mem.write32(a + 20, parent);
+  if (!e.text.empty()) c.mem.write32(a + 40, c.alloc_cstr(e.text));
+  uint32_t first = 0, last = 0;
+  for (int k : e.kids) {
+    uint32_t ch = xml_build(c, d, k, doc, a);
+    if (!first) first = ch;
+    if (last) c.mem.write32(last + 24, ch);       // next sibling
+    if (ch) c.mem.write32(ch + 28, last);         // prev sibling
+    last = ch;
+  }
+  c.mem.write32(a + 12, first);
+  c.mem.write32(a + 16, last);
+  return a;
+}
+static uint32_t xml_doc_new(Core& c, const XmlDom& d) {
+  uint32_t doc = c.guest_alloc(0x60);
+  for (uint32_t k = 0; k < 0x60; k += 4) c.mem.write32(doc + k, 0);
+  c.mem.write32(doc + 4, 9);                     // XML_DOCUMENT_NODE
+  c.mem.write32(doc + 8, c.alloc_cstr("#document"));
+  c.mem.write32(doc + 32, doc);
+  uint32_t root = d.root >= 0 ? xml_build(c, d, d.root, doc, doc) : 0;
+  c.mem.write32(doc + 12, root);
+  c.mem.write32(doc + 16, root);
+  g_xml.docs[doc] = d;
+  return doc;
+}
+// Writes one element back, so a saved file has the same content it read.
+static void xml_write(std::string& o, const XmlDom& d, int idx, int depth) {
+  const XmlEl& e = d.n[(size_t)idx];
+  o.append((size_t)depth * 2, ' ');
+  o += "<" + xml_escape(e.name);
+  for (auto& kv : e.attrs) o += " " + xml_escape(kv.first) + "=\"" + xml_escape(kv.second) + "\"";
+  if (e.kids.empty() && e.text.empty()) { o += "/>"; return; }
+  o += ">";
+  if (!e.text.empty()) o += xml_escape(e.text);
+  if (!e.kids.empty()) {
+    o += "\n";
+    for (int k : e.kids) { xml_write(o, d, k, depth + 1); o += "\n"; }
+    o.append((size_t)depth * 2, ' ');
+  }
+  o += "</" + xml_escape(e.name) + ">";
+}
+
+// Reads an XML file from the bundle, or from an absolute host path.
+static bool xml_load_file(Core& c, const std::string& path, XmlDom& out) {
+  if (path.empty()) return false;
+  std::vector<uint8_t> b;
+  if (!read_bundle_file(c, path, b)) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return false;
+    b.assign(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  }
+  if (b.empty()) return false;
+  std::string text((const char*)b.data(), b.size());
+  XmlParser p(text);
+  if (!p.parse()) return false;
+  out = std::move(p.d);
+  return true;
 }
 
 void install_objc_hle_data(Fwd& F) {
@@ -658,6 +870,123 @@ void install_objc_hle_data(Fwd& F) {
     if (!c.exited && doc_end) c.objc_call(del, "parserDidEndDocument:", { self });
     c.ret(1);
   };
+
+  // ---- libxml2. JellyCar reads and writes its scenes, fonts and settings here.
+  F["_xmlReadFile"] = [](Core& c) {
+    std::string path = c.mem.cstring(c.arg(0), 512);
+    // Some programs hand over an NSString instead of a C string.
+    if (path.empty() && c.arg(0) && c.objc_class_name_at(c.mem.read32(c.arg(0))) == "NSString")
+      path = nsstring_read(c, c.arg(0));
+    if (getenv("ASTRAL_XMLDBG"))
+      fprintf(stderr, "XML readFile arg=0x%08x caller=%s path='%s'\n", c.arg(0),
+              c.symbol_near(c.cpu.r[14]).c_str(), path.c_str());
+    XmlDom d;
+    uint32_t doc = 0;
+    if (xml_load_file(c, path, d)) doc = xml_doc_new(c, d);
+    if (getenv("ASTRAL_XMLDBG"))
+      fprintf(stderr, "XML readFile '%s' -> doc=0x%08x elements=%zu root=%s\n", path.c_str(), doc, d.n.size(),
+              d.root >= 0 ? d.n[(size_t)d.root].name.c_str() : "-");
+    c.ret(doc);
+  };
+  F["_xmlReadMemory"] = [](Core& c) {
+    uint32_t buf = c.arg(0), len = c.arg(1);
+    XmlDom d;
+    std::string text;
+    if (buf && len) {
+      std::vector<uint8_t> b(len);
+      c.mem.read_bytes(buf, b.data(), len);
+      text.assign((const char*)b.data(), len);
+    }
+    XmlParser p(text);
+    uint32_t doc = 0;
+    if (p.parse() && (d = std::move(p.d), true)) doc = xml_doc_new(c, d);
+    if (getenv("ASTRAL_XMLDBG")) fprintf(stderr, "XML readMemory %u bytes -> doc=0x%08x\n", len, doc);
+    c.ret(doc);
+  };
+  F["_xmlDocGetRootElement"] = [](Core& c) { c.ret(c.arg(0) ? c.mem.read32(c.arg(0) + 12) : 0); };
+  F["_xmlGetProp"] = [](Core& c) {
+    uint32_t n = c.arg(0);
+    std::string name = c.mem.cstring(c.arg(1), 128);
+    auto it = g_xml.node.find(n);
+    if (it == g_xml.node.end()) { c.ret(0); return; }
+    auto di = g_xml.docs.find(it->second.first);
+    if (di == g_xml.docs.end()) { c.ret(0); return; }
+    const XmlEl& e = di->second.n[(size_t)it->second.second];
+    for (auto& kv : e.attrs)
+      if (kv.first == name) {
+        if (getenv("ASTRAL_XMLDBG")) fprintf(stderr, "XML getProp <%s %s='%s'>\n", e.name.c_str(), name.c_str(), kv.second.c_str());
+        c.ret(c.alloc_cstr(kv.second));
+        return;
+      }
+    c.ret(0);
+  };
+  F["_xmlSetProp"] = [](Core& c) {
+    uint32_t n = c.arg(0);
+    std::string name = c.mem.cstring(c.arg(1), 128);
+    std::string val = c.arg(2) ? c.mem.cstring(c.arg(2), 4096) : std::string();
+    auto it = g_xml.node.find(n);
+    if (it == g_xml.node.end()) { c.ret(0); return; }
+    auto di = g_xml.docs.find(it->second.first);
+    if (di == g_xml.docs.end()) { c.ret(0); return; }
+    XmlEl& e = di->second.n[(size_t)it->second.second];
+    bool found = false;
+    for (auto& kv : e.attrs)
+      if (kv.first == name) { kv.second = val; found = true; break; }
+    if (!found && !val.empty()) e.attrs.push_back({ name, val });
+    if (getenv("ASTRAL_XMLDBG")) fprintf(stderr, "XML setProp <%s %s='%s'>\n", e.name.c_str(), name.c_str(), val.c_str());
+    c.ret(1);
+  };
+  F["_xmlSaveFile"] = [](Core& c) {
+    std::string path = c.mem.cstring(c.arg(0), 512);
+    uint32_t doc = c.arg(1);
+    auto di = g_xml.docs.find(doc);
+    if (di == g_xml.docs.end() || di->second.root < 0) { c.ret(-1); return; }
+    std::string o = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n";
+    xml_write(o, di->second, di->second.root, 0);
+    o += "\n";
+    std::string hp = host_path(c, path, true);
+    if (hp.empty()) hp = path;
+    FILE* f = fopen(hp.c_str(), "wb");
+    if (!f) { c.ret(-1); return; }
+    fwrite(o.data(), 1, o.size(), f);
+    fclose(f);
+    if (getenv("ASTRAL_XMLDBG")) fprintf(stderr, "XML saveFile '%s' %zu bytes -> %s\n", path.c_str(), o.size(), hp.c_str());
+    c.ret((uint32_t)o.size());
+  };
+  F["_xmlStrcmp"] = [](Core& c) {
+    std::string a = c.mem.cstring(c.arg(0), 4096), b = c.mem.cstring(c.arg(1), 4096);
+    int r = a.compare(b);
+    c.ret((uint32_t)(r < 0 ? -1 : (r > 0 ? 1 : 0)));
+  };
+  F["_xmlStrEqual"] = [](Core& c) {
+    std::string a = c.mem.cstring(c.arg(0), 4096), b = c.mem.cstring(c.arg(1), 4096);
+    c.ret(a == b ? 1 : 0);
+  };
+  F["_xmlStrdup"] = [](Core& c) { c.ret(c.arg(0) ? c.alloc_cstr(c.mem.cstring(c.arg(0), 4096)) : 0); };
+  F["_xmlFreeDoc"] = [](Core& c) {
+    uint32_t doc = c.arg(0);
+    for (auto it = g_xml.node.begin(); it != g_xml.node.end();)
+      it = it->second.first == doc ? g_xml.node.erase(it) : std::next(it);
+    g_xml.docs.erase(doc);
+    c.ret(0);
+  };
+  F["_xmlFree"] = [](Core& c) { c.ret(0); };
+  F["_xmlNodeGetContent"] = [](Core& c) {
+    auto it = g_xml.node.find(c.arg(0));
+    if (it == g_xml.node.end()) { c.ret(0); return; }
+    auto di = g_xml.docs.find(it->second.first);
+    if (di == g_xml.docs.end()) { c.ret(0); return; }
+    c.ret(c.alloc_cstr(di->second.n[(size_t)it->second.second].text));
+  };
+  F["_xmlGetContent"] = F["_xmlNodeGetContent"];
+  F["_xmlChildElementCount"] = [](Core& c) {
+    uint32_t n = c.arg(0);
+    uint32_t cnt = 0;
+    for (uint32_t ch = n ? c.mem.read32(n + 12) : 0; ch; ch = c.mem.read32(ch + 24)) cnt++;
+    c.ret(cnt);
+  };
+  F["_xmlFirstElementChild"] = [](Core& c) { c.ret(c.arg(0) ? c.mem.read32(c.arg(0) + 12) : 0); };
+  F["_xmlNodeGetChildren"] = F["_xmlFirstElementChild"];
 
 }
 

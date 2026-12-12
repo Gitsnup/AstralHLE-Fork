@@ -330,6 +330,13 @@ bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_vi
     if (owner && !owner_class.empty() && cls == owner_class) { inst[idx] = owner; return owner; }
     uint32_t obj = c.objc_new_object(cls);
     inst[idx] = obj;
+    // UIKit unarchives a nib object with -initWithCoder:. Programs put their own
+    // set-up there (sounds, settings, textures), so run it when the class has one.
+    if (!owner || obj != owner) {
+      auto cc = c.objc_classes.find(cls);
+      if (cc != c.objc_classes.end() && cc->second.guest_methods.count("initWithCoder:"))
+        c.objc_call(obj, "initWithCoder:", { 0 });
+    }
     float bx = 0, by = 0, bw = 0, bh = 0, cx = 0, cy = 0;
     if (const PV* b = O[idx].get("UIBounds"))
       sscanf(str(b).c_str(), "{{%f, %f}, {%f, %f}}", &bx, &by, &bw, &bh);
@@ -366,6 +373,18 @@ bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_vi
       uint32_t off = c.objc_ivar_offset(scls, label);
       if (off) c.mem.write32(src + off, dst);
     }
+  }
+
+  // After the outlets are set, UIKit sends -awakeFromNib to every nib object.
+  for (size_t i = 0; i < inst.size(); i++) {
+    uint32_t o = inst[i];
+    if (!o) continue;
+    std::string cls = c.objc_class_name_at(c.mem.read32(o));
+    if (cls.empty()) { auto it = c.objc_obj_class.find(o); if (it != c.objc_obj_class.end()) cls = it->second; }
+    if (cls.empty()) continue;
+    auto cc = c.objc_classes.find(cls);
+    if (cc != c.objc_classes.end() && cc->second.guest_methods.count("awakeFromNib"))
+      c.objc_call(o, "awakeFromNib", {});
   }
 
   uint32_t view = 0;
