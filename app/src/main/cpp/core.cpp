@@ -271,11 +271,17 @@ bool Core::load_file(const std::string& path) {
   // ASTRAL_NOEHTAB zeroes the exception tables in memory. It reproduces a run
   // whose read-only data did not arrive, as a report from a phone showed.
   if (getenv("ASTRAL_NOEHTAB")) {
+    // 1 zeroes the whole section; 2 keeps the first 0x30 bytes, so the call-site
+    // tables stay and only the action and type tables are lost, as a phone run
+    // showed.
+    const bool keep_head = atoi(getenv("ASTRAL_NOEHTAB")) == 2;
     size_t zeroed = 0;
     for (auto& s : info.secs) {
       if (s.name != "__gcc_except_tab" || !s.size) continue;
-      mem.fill(s.addr, 0, s.size);
-      zeroed += s.size;
+      uint32_t start = keep_head ? (s.size > 0x30 ? 0x30 : 0) : 0;
+      if (start >= s.size) continue;
+      mem.fill(s.addr + start, 0, s.size - start);
+      zeroed += s.size - start;
     }
     log += "Exception tables zeroed in memory: " + std::to_string(zeroed) + " bytes\n";
   }

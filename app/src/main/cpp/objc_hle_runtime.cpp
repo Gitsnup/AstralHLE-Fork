@@ -47,6 +47,16 @@ static uint32_t eh_r32(Core& c, uint32_t a) {
   if (c.eh_from_image) { uint32_t v = 0; if (c.image_read(a, 4, &v)) return v; }
   return c.mem.read32(a);
 }
+// True when the file image itself holds only zeros for these bytes: a table
+// that did not arrive, rather than one that says "no handler".
+static bool eh_image_zero(Core& c, uint32_t a, uint32_t n) {
+  for (uint32_t i = 0; i < n; i++) {
+    uint8_t v = 0xFF;
+    if (!c.image_read(a + i, 1, &v)) return false;
+    if (v) return false;
+  }
+  return true;
+}
 static uint32_t eh_uleb(Core& c, uint32_t& p) {
   uint32_t r = 0; int sh = 0;
   for (;;) {
@@ -126,6 +136,16 @@ static bool eh_frame_handler(Core& c, uint32_t lsda, int32_t site, uint32_t type
   for (int guard = 0; guard < 32; guard++) {
     int32_t filter = eh_sleb(c, ap);
     int32_t disp = eh_sleb(c, ap);          // distance to the next action
+    if (filter <= 0 && !disp && eh_image_zero(c, ap, 8) && cs_lp) {
+      // The action table is missing (a read-only page that did not arrive, as
+      // one phone run showed). The call site still has a landing pad, and the
+      // build gives every such site its catch-all, so resume there instead of
+      // ending the program.
+      c.eh_reason = "action table is zero; using the landing pad";
+      pad = cs_lp;
+      value = 1;
+      return true;
+    }
     if (filter > 0) {                       // a positive number is a catch
       uint32_t ti = 0;
       if (tt_enc != 0xff) {                 // the type table grows downwards
