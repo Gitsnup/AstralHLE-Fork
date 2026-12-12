@@ -62,7 +62,9 @@ static uint32_t eh_value(Core& c, uint8_t enc, uint32_t& p, uint32_t field) {
 }
 // Landing pad number for call site SITE in the frame that owns LSDA, or 0 when
 // the frame has no handler for TYPE (a null TYPE matches catch (...)).
-// The setjmp scheme stores one (pad, action) pair per call site.
+// The call-site table holds one entry of four numbers per call site: start,
+// length, landing pad and action. The setjmp record keeps the call-site number
+// in its own field, so SITE counts entries, not fields.
 static uint32_t eh_landing_pad(Core& c, uint32_t lsda, uint32_t site, uint32_t type, uint32_t& selector) {
   uint32_t p = lsda;
   uint8_t lp_enc = c.mem.read8(p++);
@@ -72,10 +74,18 @@ static uint32_t eh_landing_pad(Core& c, uint32_t lsda, uint32_t site, uint32_t t
   if (tt_enc != 0xff) { uint32_t off = eh_uleb(c, p); tt_base = p + off; }
   c.mem.read8(p++);                                            // call-site format
   uint32_t cs_end = p + eh_uleb(c, p);
-  if (p + 2 > cs_end) return 0;
-  for (uint32_t i = 0; i < site; i++) { eh_uleb(c, p); eh_uleb(c, p); if (p >= cs_end) return 0; }
+  if (p + 4 > cs_end || !site) return 0;
+  for (uint32_t i = 1; i < site; i++) {
+    for (int k = 0; k < 4; k++) eh_uleb(c, p);
+    if (p >= cs_end) return 0;
+  }
+  uint32_t start_pc = eh_uleb(c, p);                           // first instruction
+  uint32_t span = eh_uleb(c, p);                               // length
   uint32_t pad = eh_uleb(c, p);
   uint32_t action = eh_uleb(c, p);
+  if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "  LSDA %08x site %u start %u len %u pad %u action %u\n", lsda, site, start_pc, span, pad, action);
+  // A site with no action only runs cleanups. Its landing pad is not a catch,
+  // so the search goes on in the next frame instead of ending the run.
   if (!pad || !action) return 0;
   uint32_t ap = cs_end + action - 1;
   for (int guard = 0; guard < 16; guard++) {
@@ -94,6 +104,7 @@ static uint32_t eh_landing_pad(Core& c, uint32_t lsda, uint32_t site, uint32_t t
         match = !a.empty() && a == b;
       }
     }
+    if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "    filter %d index %u match %d\n", filter, index, (int)match);
     if (match) { selector = index; return pad; }
     if (!(filter & 1)) break;
   }
@@ -294,10 +305,17 @@ void install_objc_hle_runtime(Fwd& F) {
       uint32_t site = c.mem.read32(fc + 4), lsda = c.mem.read32(fc + 28);
       if (!lsda || site > 4096) continue;
       uint32_t selector = 0;
+      if (getenv("ASTRAL_EHDBG")) {
+        std::string hx;
+        for (int k = 0; k < 8; k++) { char b[8]; snprintf(b, sizeof b, " %02x", c.mem.read8(lsda + k)); hx += b; }
+        fprintf(stderr, "EH fc=%08x site=%u lsda=%08x bytes:%s\n", fc, site, lsda, hx.c_str());
+      }
       uint32_t pad = eh_landing_pad(c, lsda, site, type, selector);
-      if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "EH fc=%08x site=%u pad=%u\n", fc, site, pad);
+      if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "  -> pad=%u\n", pad);
       if (!pad) continue;
-      c.mem.write32(fc + 4, pad);           // landing pad number
+      // The frame keeps the call-site number in its own field: the code after
+      // the setjmp switches on that number to reach the landing pad, so it must
+      // not be replaced here.
       c.mem.write32(fc + 8, exc);           // data[0]: the exception object
       c.mem.write32(fc + 12, selector);     // data[1]: selector
       if (!eh_resume(c, fc)) continue;
