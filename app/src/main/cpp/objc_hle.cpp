@@ -257,6 +257,7 @@ void install_objc_hle(Core& core) {
     uint32_t view = 0;
     std::string path;
     if (!name.empty()) nib_path(c, name, path);
+    if (getenv("ASTRAL_TRACE")) fprintf(stderr, "[nib] loadNibNamed '%s' -> '%s'\n", name.c_str(), path.c_str());
     bool ok = !path.empty() && load_nib(c, path, owner, &view);
     c.ret(ok ? 1 : 0);
   };

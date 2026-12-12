@@ -8,7 +8,10 @@
 #include "gles.h"
 #include "stb_image_write.h"
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -183,19 +186,25 @@ void draw_view(Core& c, uint32_t v, float ox, float oy) {
 }  // namespace uikit_detail
 
 // The deepest visible view at a point, in window coordinates.
-uint32_t Core::view_hit_test(uint32_t v, float x, float y) {
-  if (!v || mem.read32(v + 24) || uikit_detail::fbits(mem.read32(v + 20)) <= 0.01f) return 0;
+// A view holds its frame in its parent's coordinates, so the walk down the tree
+// must carry the parent's origin. Without it a tap never reaches a subview that
+// sits away from 0,0, such as a button inside a dialog.
+static uint32_t hit_at(Core& c, uint32_t v, float x, float y, float ox, float oy) {
+  if (!v || c.mem.read32(v + 24) || uikit_detail::fbits(c.mem.read32(v + 20)) <= 0.01f) return 0;
   float r[4];
-  uikit_detail::get_rect(*this, v, r);
-  if (x < r[0] || y < r[1] || x >= r[0] + r[2] || y >= r[1] + r[3]) return 0;
-  auto it = view_subviews.find(v);
-  if (it != view_subviews.end())
+  uikit_detail::get_rect(c, v, r);
+  float vx = ox + r[0], vy = oy + r[1];
+  if (x < vx || y < vy || x >= vx + r[2] || y >= vy + r[3]) return 0;
+  auto it = c.view_subviews.find(v);
+  if (it != c.view_subviews.end())
     for (auto sub = it->second.rbegin(); sub != it->second.rend(); ++sub) {
-      uint32_t h = view_hit_test(*sub, x, y);
+      uint32_t h = hit_at(c, *sub, x, y, vx, vy);
       if (h) return h;
     }
   return v;
 }
+
+uint32_t Core::view_hit_test(uint32_t v, float x, float y) { return hit_at(*this, v, x, y, 0, 0); }
 
 // A tap on a control runs the actions stored by -addTarget:action:forControlEvents:.
 void Core::tap_controls(float x, float y) {
@@ -208,6 +217,21 @@ void Core::tap_controls(float x, float y) {
       if (cls.empty() && it != objc_obj_class.end()) cls = it->second;
     }
     fprintf(stderr, "TAP %.0f,%.0f -> %s %08x (controls %zu)\n", x, y, cls.c_str(), hit, control_targets.size());
+    // Every view under the point, top-most first, to see what swallows a tap.
+    std::function<void(uint32_t, int)> dump = [&](uint32_t v, int depth) {
+      if (!v) return;
+      float r[4];
+      uikit_detail::get_rect(*this, v, r);
+      std::string n = objc_class_name_at(mem.read32(v));
+      if (n.empty()) { auto it = objc_obj_class.find(v); if (it != objc_obj_class.end()) n = it->second; }
+      unsigned hid = mem.read32(v + 24);
+      fprintf(stderr, "%*sview %s %08x %.0f,%.0f %.0fx%.0f hid=%u targets=%zu\n", depth * 2 + 2, "", n.c_str(), v, r[0], r[1], r[2], r[3], hid,
+              control_targets.count(v));
+      auto it = view_subviews.find(v);
+      if (it == view_subviews.end() || depth > 3) return;
+      for (uint32_t sv : it->second) dump(sv, depth + 1);
+    };
+    dump(ui_window, 0);
   }
   for (int hop = 0; hop < 8 && hit; hop++) {
     auto it = control_targets.find(hit);

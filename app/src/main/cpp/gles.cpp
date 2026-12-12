@@ -285,7 +285,9 @@ static void fill_tri(GlCtx& g, Vtx a, Vtx b, Vtx c, const GlTexture* tex) {
         cr = a.r * l0 + b.r * l1 + c.r * l2; cg = a.g * l0 + b.g * l1 + c.g * l2;
         cb = a.b * l0 + b.b * l1 + c.b * l2; ca = a.a * l0 + b.a * l1 + c.a * l2;
       }
-      uint32_t col = 0xFF000000u;
+      // With no texture bound the fragment is the vertex colour. Writing black
+      // here turns every untextured quad (a tile backing, a fade) into a box.
+      uint32_t col = ((uint32_t)(cr * 255) << 16) | ((uint32_t)(cg * 255) << 8) | (uint32_t)(cb * 255);
       if (t) {
         uint32_t tc = sample_fast(*t, u, v, linear, rs, rt);
         if (replace) {
@@ -494,6 +496,21 @@ static bool upload_texture(Core& c, GlCtx& g, uint32_t target, uint32_t w, uint3
       t.px.push_back(out);
     }
   }
+  // ASTRAL_TEXDUMP=dir: write the first textures as PNG, to see their layout.
+  if (const char* dir = getenv("ASTRAL_TEXDUMP")) {
+    if (g.cur_tex <= 40) {
+      std::vector<uint8_t> rgba((size_t)w * h * 4);
+      for (size_t i = 0; i < t.px.size() && i < (size_t)w * h; i++) {
+        uint32_t p = t.px[i];
+        rgba[i * 4] = (p >> 16) & 0xff;
+        rgba[i * 4 + 1] = (p >> 8) & 0xff;
+        rgba[i * 4 + 2] = p & 0xff;
+        rgba[i * 4 + 3] = (p >> 24) & 0xff;
+      }
+      std::string path = std::string(dir) + "/tex" + std::to_string(g.cur_tex) + ".png";
+      stbi_write_png(path.c_str(), (int)w, (int)h, 4, rgba.data(), (int)w * 4);
+    }
+  }
   g.texs[g.cur_tex] = std::move(t);
   return true;
 }
@@ -674,7 +691,8 @@ void install_gl_hle(Core& c) {
   F["_glEnableClientState"] = F["_glEnable"];
   F["_glDisableClientState"] = F["_glDisable"];
   F["_glBlendFunc"] = [&](Core& c) { g.blend_src = c.arg(0); g.blend_dst = c.arg(1); c.ret(0); };
-  F["_glBindTexture"] = [&](Core& c) { g.cur_tex = c.arg(1); c.ret(0); };
+  F["_glBindTexture"] = [&](Core& c) {
+    if (gl_dbg()) fprintf(stderr, "GL bindtex t=%x id=%u\n", c.arg(0), c.arg(1)); g.cur_tex = c.arg(1); c.ret(0); };
   F["_glTexParameteri"] = [&](Core& c) { gl_tex_param(g, c.arg(1), c.arg(2)); c.ret(0); };
   F["_glTexParameterf"] = F["_glTexParameteri"];
   F["_glTexEnvi"] = [&](Core& c) { if (c.arg(1) == 0x1C00) g.tex_env_mode = c.arg(2); c.ret(0); };
