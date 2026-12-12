@@ -120,6 +120,7 @@ bool is_macho(const std::vector<uint8_t>& b) {
 
 int main(int argc, char** argv) {
   std::string ipa, extract_dir, shot_path, shot2_path, sandbox_dir;
+  bool session = false;   // --session: boot, then step one frame per call, like the app
   int shot2_frame = -1;
   uint64_t max_insns = 50000000ull;
   uint32_t frames = 300;
@@ -131,6 +132,7 @@ int main(int argc, char** argv) {
     std::string a = argv[i];
     if (a == "--dir" && i + 1 < argc) { extract_dir = argv[++i]; continue; }
     if (a == "--sandbox" && i + 1 < argc) { sandbox_dir = argv[++i]; continue; }
+    if (a == "--session") { session = true; continue; }
     if (a == "--touch" && i + 1 < argc) {
       int f = -1; float x = 160, y = 240;
       if (sscanf(argv[++i], "%d,%f,%f", &f, &x, &y) >= 1 && f >= 0) {
@@ -284,6 +286,22 @@ int main(int argc, char** argv) {
   // The game writes its saves here; the default sits next to the extracted app.
   core.sandbox_dir = sandbox_dir.empty() ? (extract_dir + "/../sandbox/" + core.app_name) : sandbox_dir;
   astral::prepare_sandbox(core);
+  if (session) {
+    // The app's path: boot, then one frame per call, and show what the app shows.
+    bool ok = core.start_session(exe_path, max_insns);
+    printf("Session start: %s\n", ok ? "ok" : "failed");
+    for (uint32_t i = 0; i < frames && !core.exited; i++) core.step_frame();
+    printf("Session: %u frame(s), GL draws %llu, UI frames %llu, instructions %llu\n", core.frames_run,
+           (unsigned long long)core.gl_draws, (unsigned long long)core.ui_frames, (unsigned long long)core.cpu.icount);
+    printf("Stop: %s\n", core.stop_reason.empty() ? "(running)" : core.stop_reason.c_str());
+    if (!shot_path.empty()) {
+      fs::path sp(shot_path);
+      if (sp.has_parent_path()) fs::create_directories(sp.parent_path(), ec);
+      if (core.save_ui_png(shot_path)) printf("Screenshot: %s\n", fs::absolute(sp).string().c_str());
+      else printf("Screenshot FAILED: %s\n", shot_path.c_str());
+    }
+    return 0;
+  }
   std::string report = core.run_report(exe_path, max_insns);
   fputs(report.c_str(), stdout);
 

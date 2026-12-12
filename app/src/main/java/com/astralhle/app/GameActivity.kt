@@ -23,6 +23,11 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 
+// The boot has its own instruction limit so a stuck game cannot spin forever.
+// A big game needs tens of millions of instructions to finish its launch, and
+// this limit only covers the boot: the session keeps running after it.
+private const val BOOT_INSNS = 400_000_000L
+
 class GameActivity : Activity() {
     private lateinit var stage: FrameLayout
     private lateinit var surface: SplashView
@@ -119,7 +124,7 @@ class GameActivity : Activity() {
                 text = when {
                     !AstralCore.ensureLoaded() -> "The native core could not be loaded: " + AstralCore.error()
                     exeFile == null -> "Could not read the game's executable from the IPA."
-                    AstralCore.sessionStart(exeFile.path, Options.deviceIds[Prefs.deviceIndex(this)], 20_000_000L, Ram.limitMb(this), Prefs.forceRun(this), Prefs.fpsCap(this), sandboxOf(this, game)) -> {
+                    AstralCore.sessionStart(exeFile.path, Options.deviceIds[Prefs.deviceIndex(this)], BOOT_INSNS, Ram.limitMb(this), Prefs.forceRun(this), Prefs.fpsCap(this), sandboxOf(this, game)) -> {
                         val w = AstralCore.sessionWidth()
                         val h = AstralCore.sessionHeight()
                         val frameMs = (1000L / Prefs.fpsCap(this)).coerceAtLeast(1L)
