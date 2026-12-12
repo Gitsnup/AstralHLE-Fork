@@ -84,7 +84,14 @@ void install_objc_hle(Core& core) {
     c.mem.write32(c.cpu.r[0] + 4, c.alloc_cstr(c.mem.cstring(p, len ? len : 4096)));
     c.ret(c.cpu.r[0]);
   };
-  F["NSString|UTF8String"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 4)); };
+  F["NSString|UTF8String"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 4)); };  // A string to bytes: UTF-8 and ASCII give the same bytes for the names and
+  // paths the games encode. The result is an NSData with the same layout as
+  // nsdata(): length at +4, buffer at +8.
+  F["NSString|dataUsingEncoding:"] = [](Core& c) {
+    std::string s = nsstring_read(c, c.cpu.r[0]);
+    c.ret(nsdata(c, std::vector<uint8_t>(s.begin(), s.end())));
+  };
+  F["NSString|dataUsingEncoding:allowLossyConversion:"] = F["NSString|dataUsingEncoding:"];
   F["NSString|cString"] = F["NSString|UTF8String"];
   F["NSString|lossyCString"] = F["NSString|UTF8String"];
   F["NSString|length"] = [](Core& c) { c.ret((uint32_t)nsstring_read(c, c.cpu.r[0]).size()); };

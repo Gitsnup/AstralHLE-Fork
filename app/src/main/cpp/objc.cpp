@@ -85,6 +85,15 @@ void Core::load_objc_classes() {
             }
           }
         }
+        // ASTRAL_CLSDBG=1 shows how each class struct was read: its address, the
+        // raw superclass word, the resolved name of that word and its first words.
+        static const bool env_clsdbg = getenv("ASTRAL_CLSDBG") != nullptr;
+        if (env_clsdbg) {
+          fprintf(stderr, "CLS %s addr=0x%08x super=0x%08x super_name='%s' ro=0x%08x isa=0x%08x w=%08x %08x %08x %08x %08x %08x\n",
+                  name.c_str(), p, super, objc_class_name_at(super).c_str(), ro, cls.metaclass,
+                  mem.read32(p), mem.read32(p + 4), mem.read32(p + 8), mem.read32(p + 12),
+                  mem.read32(p + 16), mem.read32(p + 20));
+        }
         objc_class_by_addr[p] = name;
         if (cls.metaclass) {
           // metaclass: same layout; its ro holds the class methods
@@ -137,9 +146,19 @@ uint32_t Core::objc_ivar_offset(const std::string& cls, const std::string& name)
 
 uint32_t Core::objc_superclass(uint32_t cls_addr) {
   std::string n = objc_class_name_at(cls_addr);
-  if (n.empty()) return 0;
+  // ASTRAL_CLSDBG=1 prints what a super send resolved to, which names a class
+  // table hole at the point the game uses it.
+  static const bool env_clsdbg = getenv("ASTRAL_CLSDBG") != nullptr;
+  if (n.empty()) {
+    if (env_clsdbg) fprintf(stderr, "SUPER addr=0x%08x -> no class name\n", cls_addr);
+    return 0;
+  }
   auto it = objc_classes.find(n);
-  if (it != objc_classes.end()) return it->second.super_addr;
+  if (it != objc_classes.end()) {
+    if (env_clsdbg) fprintf(stderr, "SUPER %s addr=0x%08x super=0x%08x name='%s'\n", n.c_str(), cls_addr,
+                            it->second.super_addr, objc_class_name_at(it->second.super_addr).c_str());
+    return it->second.super_addr;
+  }
   auto hs = objc_hle_super.find(n);
   if (hs != objc_hle_super.end() && !hs->second.empty()) return objc_class_addr(hs->second);
   return 0;
@@ -221,21 +240,31 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   // object (a C++ reference to an id, or a struct that starts with the object).
   // Follow that pointer while it leads to a class we know.
   bool followed = false;
-  for (int hop = 0; hop < 2 && self; hop++) {
-    if (!mem.mapped(self)) break;
-    uint32_t isa = mem.read32(self);
-    if (!objc_class_name_at(isa).empty()) break;              // a real object
-    if (isa < 0x1000 || isa >= 0xF0000000u || !mem.mapped(isa)) break;
-    std::string n = objc_class_name_at(mem.read32(isa));
-    if (n.empty()) break;                                     // not an object either
-    // Only follow it when that object is the one that answers the message.
-    if (!objc_responds_to(n, mem.cstring(sel_ptr, 200))) break;
-    self = isa;
-    followed = true;
+  if (self && mem.mapped(self) && objc_class_name_at(mem.read32(self)).empty()) {
+    // self is not an object. Walk the pointers it holds: a stack slot can point
+    // to another slot (a copy of self), and only the last one holds the object.
+    // An address is the object when its first word names a class we know.
+    const std::string sel = mem.cstring(sel_ptr, 200);
+    uint32_t p = self;
+    for (int hop = 0; hop < 4 && p; hop++) {
+      if (!mem.mapped(p)) break;
+      uint32_t w = mem.read32(p);
+      std::string n = objc_class_name_at(w);
+      if (!n.empty()) {                       // p is an object of class n
+        // Only take it when that object is the one that answers the message.
+        if (objc_responds_to(n, sel)) { self = p; followed = true; }
+        break;
+      }
+      if (w < 0x1000 || w >= 0xF0000000u || !mem.mapped(w)) break;
+      p = w;                                  // w is a pointer: look through it
+    }
   }
   // A super send starts at the class the caller named; when the receiver came
-  // from such a slot, that class is not the real one.
-  if (followed && super_start) super_start = objc_superclass(mem.read32(self));
+  // from such a slot, that class is not the real one. Keep the named class when
+  // it can be named: for objc_msgSendSuper2 it is the class of the receiver, and
+  // its own superclass is where the lookup must start.
+  if (followed && super_start && objc_class_name_at(super_start).empty())
+    super_start = objc_superclass(mem.read32(self));
   // Fast path: a message that was resolved before costs one hash lookup. The
   // selector string and the class-chain walk only run the first time.
   const uint32_t isa = self ? mem.read32(self) : 0;
@@ -367,6 +396,8 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   }
 
   // NSObject fallbacks
+  // -class answers on an object and on a class: the class itself is its answer.
+  if (sel == "class") { cpu.r[0] = is_class ? self : objc_class_addr(cls); return 1; }
   if (is_class && (sel == "alloc" || sel == "allocWithZone:" || sel == "new")) {
     cpu.r[0] = objc_new_object(cls);
     return 1;

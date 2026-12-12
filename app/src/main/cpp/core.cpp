@@ -73,7 +73,10 @@ uint32_t Core::data_symbol(const std::string& name, bool& is_data) {
   auto alloc = [&](uint32_t size) { uint32_t a = data_ptr_; data_ptr_ += (size + 15) & ~15u; mem.map(a, size); return a; };
   uint32_t a = 0;
   if (name == "___stack_chk_guard") { a = alloc(4); mem.write32(a, 0xA5C3E1F0u); }
-  else if (name == "___CFConstantStringClassReference") { a = alloc(16); mem.write32(a, 0); }
+  // A constant string in the binary is {isa, flags, data, length}. Its isa names
+  // this class reference, so it must hold the NSString class: then a message to
+  // @"..." reaches the NSString handlers, and nsstring_read reads its +8 word.
+  else if (name == "___CFConstantStringClassReference") { a = alloc(4); mem.write32(a, objc_class_addr("NSString")); }
   else if (name == "___stderrp" || name == "___stdoutp" || name == "___stdinp") {
     uint32_t file = alloc(88); mem.write32(file + 0x40, name == "___stdinp" ? 0 : (name == "___stdoutp" ? 1 : 2));
     a = alloc(4); mem.write32(a, file);
