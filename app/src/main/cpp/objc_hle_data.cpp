@@ -650,9 +650,8 @@ void install_objc_hle_data(Fwd& F) {
   // settings a game writes are still there on the next run. One line per key:
   // <type><key> TAB <text value>.
   F["NSUserDefaults|standardUserDefaults"] = [](Core& c) {
-    static uint32_t shared = 0;
-    if (!shared) shared = c.objc_new_object("NSUserDefaults", 8);
-    c.ret(shared);
+    if (!c.ns_defaults_obj) c.ns_defaults_obj = c.objc_new_object("NSUserDefaults", 8);
+    c.ret(c.ns_defaults_obj);
   };
   F["NSUserDefaults|alloc"] = [](Core& c) { c.ret(c.objc_new_object("NSUserDefaults", 8)); };
   F["NSUserDefaults|init"] = [](Core& c) { c.ret(c.arg(0)); };
@@ -719,9 +718,8 @@ void install_objc_hle_data(Fwd& F) {
   F["NSUserDefaults|registerDefaults:"] = [](Core& c) { c.ret(0); };
 
   F["NSUserDefaults|standardUserDefaults"] = [](Core& c) {
-    static uint32_t shared = 0;
-    if (!shared) shared = c.objc_new_object("NSUserDefaults", 8);
-    c.ret(shared);
+    if (!c.ns_defaults_obj) c.ns_defaults_obj = c.objc_new_object("NSUserDefaults", 8);
+    c.ret(c.ns_defaults_obj);
   };
   F["NSUserDefaults|init"] = [](Core& c) { c.ret(c.arg(0)); };
   F["NSUserDefaults|alloc"] = [](Core& c) { c.ret(c.objc_new_object("NSUserDefaults", 8)); };

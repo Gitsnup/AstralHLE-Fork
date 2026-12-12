@@ -447,8 +447,8 @@ void install_hle(Core& core) {
   F["_glFinish"] = yield_fn;
   F["_NSSetUncaughtExceptionHandler"] = [](Core& c) { c.ret(0); };
   F["_NSGetUncaughtExceptionHandler"] = [](Core& c) { c.ret(0); };
-  F["___error"] = [](Core& c) { static uint32_t cell = 0; if (!cell) cell = c.guest_alloc(4); c.ret(cell); };
-  F["_strerror"] = [](Core& c) { static uint32_t s = 0; if (!s) s = c.alloc_cstr("error"); c.ret(s); };
+  F["___error"] = [](Core& c) { if (!c.ui_error_cell) c.ui_error_cell = c.guest_alloc(4); c.ret(c.ui_error_cell); };
+  F["_strerror"] = [](Core& c) { if (!c.strerror_text) c.strerror_text = c.alloc_cstr("error"); c.ret(c.strerror_text); };
   F["_sysconf"] = [](Core& c) { uint32_t n = c.arg(0); c.ret(n == 29 ? 4096 : (n == 57 || n == 58) ? 1 : 0xFFFFFFFFu); };
   F["_sysctlbyname"] = [](Core& c) {
     std::string name = c.mem.cstring(c.arg(0)); uint32_t oldp = c.arg(1), lenp = c.arg(2);
@@ -460,14 +460,15 @@ void install_hle(Core& core) {
     if (oldp) c.mem.write_bytes(oldp, val.c_str(), val.size() + 1);
     if (lenp) c.mem.write32(lenp, (uint32_t)val.size() + 1);
     c.ret(0); };
-  static uint32_t rng = 1;
-  F["_srand"] = [](Core& c) { rng = c.arg(0); }; F["_srandom"] = F["_srand"];
-  F["_rand"] = [](Core& c) { rng = rng * 1103515245u + 12345u; c.ret((rng >> 8) & 0x7FFFFFFF); }; F["_random"] = F["_rand"];
+  // The random state belongs to the Core: a second run starts from 1 again.
+  F["_srand"] = [](Core& c) { c.rand_state = c.arg(0); }; F["_srandom"] = F["_srand"];
+  F["_rand"] = [](Core& c) { c.rand_state = c.rand_state * 1103515245u + 12345u; c.ret((c.rand_state >> 8) & 0x7FFFFFFF); }; F["_random"] = F["_rand"];
 
   // ---------------------------------------------------------------- OpenAL
   // There is no sound device behind this: the audio engine mixes the streams
   // itself. These calls only hand out ids so the game's sound thread can run.
-  static uint32_t al_next_id = 1;
+  // The id counter and the buffer bookkeeping are per Core (Core::al_id_next,
+  // Core::al_queued, Core::al_playing).
   F["_alcOpenDevice"] = [](Core& c) { c.ret(0xA1); };
   F["_alcCreateContext"] = [](Core& c) { c.ret(0xA2); };
   F["_alcMakeContextCurrent"] = [](Core& c) { c.ret(1); };
@@ -477,7 +478,7 @@ void install_hle(Core& core) {
   F["_alcCloseDevice"] = [](Core& c) { c.ret(1); };
   F["_alGenSources"] = [](Core& c) {
     uint32_t n = c.arg(0), p = c.arg(1);
-    for (uint32_t i = 0; i < n && p; i++) c.mem.write32(p + i * 4, al_next_id++);
+    for (uint32_t i = 0; i < n && p; i++) c.mem.write32(p + i * 4, c.al_id_next++);
     c.ret(0);
   };
   F["_alGenBuffers"] = F["_alGenSources"];
@@ -488,22 +489,20 @@ void install_hle(Core& core) {
   // A game that streams its music checks how many buffers were played, unqueues
   // them, fills them again and requeues them. Report every queued buffer as
   // played, or that thread waits for ever and the music never starts.
-  static std::map<uint32_t, uint32_t> al_queued;
-  static std::set<uint32_t> al_playing;
-  F["_alSourceQueueBuffers"] = [](Core& c) { al_queued[c.arg(0)] += c.arg(1); c.ret(0); };
+  F["_alSourceQueueBuffers"] = [](Core& c) { c.al_queued[c.arg(0)] += c.arg(1); c.ret(0); };
   F["_alSourceUnqueueBuffers"] = [](Core& c) {
-    uint32_t src = c.arg(0), n = c.arg(1), p = c.arg(2), have = al_queued[src];
+    uint32_t src = c.arg(0), n = c.arg(1), p = c.arg(2), have = c.al_queued[src];
     if (n > have) n = have;
     for (uint32_t i = 0; i < n; i++) if (p) c.mem.write32(p + i * 4, 0x2000u + i);
-    al_queued[src] = have - n;
+    c.al_queued[src] = have - n;
     c.ret(0);
   };
-  F["_alSourcePlay"] = [](Core& c) { al_playing.insert(c.arg(0)); c.ret(0); };
-  F["_alSourceStop"] = [](Core& c) { al_playing.erase(c.arg(0)); c.ret(0); };
+  F["_alSourcePlay"] = [](Core& c) { c.al_playing.insert(c.arg(0)); c.ret(0); };
+  F["_alSourceStop"] = [](Core& c) { c.al_playing.erase(c.arg(0)); c.ret(0); };
   F["_alGetSourcei"] = [](Core& c) {
     uint32_t src = c.arg(0), what = c.arg(1), p = c.arg(2), v = 0;
-    if (what == 0x1016) v = al_queued[src];                        // AL_BUFFERS_PROCESSED
-    else if (what == 0x1015) v = al_queued[src];                   // AL_BUFFERS_QUEUED
+    if (what == 0x1016) v = c.al_queued[src];                         // AL_BUFFERS_PROCESSED
+    else if (what == 0x1015) v = c.al_queued[src];                    // AL_BUFFERS_QUEUED
     // AL_SOURCE_STATE reports AL_STOPPED, so a game that waits for a sound to
     // end goes on at once: there is no mixer here to end it.
     else if (what == 0x1010) v = 0x1014u;
@@ -533,10 +532,9 @@ void install_hle(Core& core) {
                         "_pthread_cond_init", "_pthread_cond_destroy", "_pthread_cond_signal", "_pthread_cond_broadcast"})
     F[n] = [](Core& c) { c.ret(0); };
   F["_pthread_self"] = [](Core& c) { c.ret(0x1000); };
-  static uint32_t next_key = 1; static std::unordered_map<uint32_t, uint32_t> tls_values;
-  F["_pthread_key_create"] = [](Core& c) { c.mem.write32(c.arg(0), next_key++); c.ret(0); };
-  F["_pthread_getspecific"] = [](Core& c) { auto it = tls_values.find(c.arg(0)); c.ret(it == tls_values.end() ? 0 : it->second); };
-  F["_pthread_setspecific"] = [](Core& c) { tls_values[c.arg(0)] = c.arg(1); c.ret(0); };
+  F["_pthread_key_create"] = [](Core& c) { c.mem.write32(c.arg(0), c.pthread_key_next++); c.ret(0); };
+  F["_pthread_getspecific"] = [](Core& c) { auto it = c.pthread_tls.find(c.arg(0)); c.ret(it == c.pthread_tls.end() ? 0 : it->second); };
+  F["_pthread_setspecific"] = [](Core& c) { c.pthread_tls[c.arg(0)] = c.arg(1); c.ret(0); };
   F["_pthread_once"] = [](Core& c) {
     uint32_t ctl = c.arg(0), fn = c.arg(1);
     if (c.mem.read32(ctl) != 0x30B1BCC5u) { c.mem.write32(ctl, 0x30B1BCC5u); c.call_guest(fn, {}); }

@@ -158,9 +158,8 @@ void install_uikit_hle(Core& core) {
 
   // ---- UIScreen
   F["UIScreen|mainScreen"] = [](Core& c) {
-    static uint32_t screen = 0;
-    if (!screen) screen = c.objc_new_object("UIScreen", 8);
-    c.ret(screen);
+    if (!c.ui_screen_obj) c.ui_screen_obj = c.objc_new_object("UIScreen", 8);
+    c.ret(c.ui_screen_obj);
   };
   F["UIScreen|applicationFrame"] = [](Core& c) { write_rect(c, c.objc_stret_dest, 0, 0, 320, 480); };
   F["UIScreen|bounds"] = [](Core& c) { write_rect(c, c.objc_stret_dest, 0, 0, 320, 480); };

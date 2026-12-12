@@ -215,6 +215,10 @@ uint32_t Core::objc_new_object(const std::string& cls, uint32_t bytes) {
   mem.fill(obj, 0, sz);
   mem.write32(obj, objc_class_addr(cls));
   objc_obj_class[obj] = cls;
+  // ASTRAL_ALLOCDBG names every object the HLE makes, with its address. A
+  // message to an object the core cannot name is then easy to place.
+  static const bool alloc_dbg = getenv("ASTRAL_ALLOCDBG") != nullptr;
+  if (alloc_dbg) fprintf(stderr, "ALLOC %-28s @%08x (%u)\n", cls.c_str(), obj, sz);
   return obj;
 }
 
@@ -370,9 +374,15 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   }
   if (cls.empty()) {
     if (force_run) {
-      if (objc_missed.size() < 64) objc_missed.push_back("(receiver " + hex(self) + ")|" + sel);
+      // Name the object and the caller in the report: the address alone does
+      // not say which value the game passed as the receiver.
+      uint32_t a = mem.mapped(self) ? mem.read32(self) : 0;
+      std::string from = symbol_near(cpu.r[14] & ~1u);
+      if (objc_missed.size() < 64)
+        objc_missed.push_back("(receiver " + hex(self) + " isa " + hex(a) + " from " +
+                              (from.empty() ? hex(cpu.r[14] & ~1u) : from) + ")|" + sel);
       if (getenv("ASTRAL_MSGS")) {
-        uint32_t a = mem.read32(self), b = mem.mapped(a) ? mem.read32(a) : 0;
+        uint32_t b = mem.mapped(a) ? mem.read32(a) : 0;
         uint32_t r0 = cpu.r[0];
         fprintf(stderr, "UNK import=%s r0=%08x s0=%08x s1=%08x s2=%08x | self=%08x isa=%08x i0=%08x i1=%08x caller=%08x %s sel=%s\n", msg_import.c_str(), r0,
                 mem.read32(r0), mem.read32(r0 + 4), mem.read32(r0 + 8), self, a, b,

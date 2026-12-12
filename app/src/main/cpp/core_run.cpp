@@ -154,7 +154,9 @@ static std::string stop_text(Core& c, Stop s) {
 
 std::string Core::run_report(const std::string& path, uint64_t max_insns) {
   log.clear(); stop_reason.clear();
-  log += "AstralHLE core 0.2.0\n";
+  // The build stamp names the core that wrote this report, so a report from a
+  // phone can be matched to the source that built it.
+  log += std::string("AstralHLE core 0.2.0 (build ") + __DATE__ + " " + __TIME__ + ")\n";
   {
     size_t slash = path.rfind('/');
     game_dir = slash == std::string::npos ? std::string(".") : path.substr(0, slash);

@@ -5,6 +5,7 @@
 #include "macho.h"
 #include <functional>
 #include <map>
+#include <set>
 #include <string>
 #include <unordered_map>
 #include <vector>
@@ -57,6 +58,23 @@ class Core {
   uint32_t ns_notif_center = 0, ns_bundle_main = 0, ns_file_mgr = 0;
   uint32_t ns_device = 0, ns_accelerometer = 0;
   uint32_t ns_shared_generic = 0;           // stand-in for NSURLCache and the cookie store
+  // HLE singletons and small runtime state. They belong to one Core: a second
+  // run in the same process must not see an object of the first run's heap.
+  uint32_t ui_screen_obj = 0;               // -[UIScreen mainScreen]
+  uint32_t ns_defaults_obj = 0;             // +[NSUserDefaults standardUserDefaults]
+  uint32_t localtime_block = 0;             // the tm struct -localtime answers with
+  uint32_t sstr_empty_hdr = 0;              // header of the shared empty std::string
+  uint32_t ui_error_cell = 0, strerror_text = 0;
+  uint32_t rand_state = 1;                  // srand/rand
+  uint32_t al_id_next = 1;                  // OpenAL source/buffer ids
+  std::map<uint32_t, uint32_t> al_queued;   // OpenAL source -> buffers still queued
+  std::set<uint32_t> al_playing;
+  uint32_t pthread_key_next = 1;
+  std::unordered_map<uint32_t, uint32_t> pthread_tls;
+  // The chain of setjmp frames of each execution context, and the last C++
+  // exception the guest threw, for a report that ends inside the throw.
+  std::map<uint32_t, uint32_t> sjlj_heads;
+  std::string throw_type, throw_from;
   // A thread the game started (NSThread or pthread_create). It gets its own
   // stack and one slice of emulated time per frame, so its own loop shares our
   // frame loop instead of blocking it.

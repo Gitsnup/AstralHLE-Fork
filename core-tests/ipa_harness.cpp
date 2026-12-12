@@ -126,6 +126,7 @@ int main(int argc, char** argv) {
   uint32_t frames = 300;
   uint32_t fb_w = 0, fb_h = 0;   // --fb: compose at another size (quality test aid)
   uint32_t ram_mb = 0;           // --ram: guest RAM limit in MB, as the app sets it
+  std::string device_id;         // --device: hw.machine the app reports (iPhone2,1 and so on)
   std::vector<astral::Core::TouchEvent> touches;
   std::vector<std::string> watch;
   bool force_run = false;
@@ -162,6 +163,7 @@ int main(int argc, char** argv) {
       continue;
     }
     if (a == "--ram" && i + 1 < argc) { ram_mb = (uint32_t)atoi(argv[++i]); continue; }
+    if (a == "--device" && i + 1 < argc) { device_id = argv[++i]; continue; }
     if (a == "--frames" && i + 1 < argc) { frames = (uint32_t)atoi(argv[++i]); continue; }
     if (a == "--screenshot" && i + 1 < argc) { shot_path = argv[++i]; continue; }
     if (a == "--screenshot2" && i + 1 < argc) {
@@ -272,6 +274,10 @@ int main(int argc, char** argv) {
   printf("Executable: %s\n", exe_path.c_str());
   printf("Max insns:  %llu\n\n", (unsigned long long)max_insns);
 
+  // ASTRAL_TWICE runs a second session in the same process, as the app does
+  // when a game is opened again after the first one ended.
+  const int rounds = session && getenv("ASTRAL_TWICE") ? 2 : 1;
+  for (int round = 0; round < rounds; round++) {
   astral::Core core;
   core.bundle_dir = app_dir.string();
   core.game_dir = app_dir.string();
@@ -280,6 +286,7 @@ int main(int argc, char** argv) {
   core.assert_nonfatal = true;                          // bring-up mode: keep going after misses
   core.force_run = force_run;                           // --force: no stop on unimplemented calls
   if (ram_mb) core.ram_limit_mb = ram_mb;   // --ram: same heap size the app gives
+  if (!device_id.empty()) core.device_model = device_id;   // --device: the model the app reports
   core.touch_events = touches;
   core.watch_ivars = watch;
   core.runloop_frames = frames;
@@ -303,6 +310,7 @@ int main(int argc, char** argv) {
       if (core.save_ui_png(shot_path)) printf("Screenshot: %s\n", fs::absolute(sp).string().c_str());
       else printf("Screenshot FAILED: %s\n", shot_path.c_str());
     }
+    if (round + 1 < rounds) { printf("\n---- second session in the same process ----\n"); continue; }
     return 0;
   }
   std::string report = core.run_report(exe_path, max_insns);
@@ -356,6 +364,8 @@ int main(int argc, char** argv) {
     if (sp.has_parent_path()) fs::create_directories(sp.parent_path(), ec);
     if (core.save_ui_png(shot_path)) printf("\nScreenshot: %s\n", fs::absolute(sp).string().c_str());
     else printf("\nScreenshot FAILED: %s\n", shot_path.c_str());
+  }
+  return 0;
   }
   return 0;
 }

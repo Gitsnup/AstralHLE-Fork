@@ -26,12 +26,11 @@ namespace astral {
 // One chain per execution context: the frame loop and each guest thread have
 // their own stack, and a record from one stack must never be read as a frame of
 // another, or a throw looks for its handler in the wrong place.
-static std::map<uint32_t, uint32_t> sjlj_heads;   // context key -> innermost record
+// The chain lives in Core (Core::sjlj_heads), one entry per execution context:
+// a second run in the same process must not walk the frames of the first run.
 
 // The last exception the guest threw. A run that ends in std::terminate is
 // then reported with the type and the place, not as a write to address 0.
-static std::string g_throw_type;
-static std::string g_throw_from;
 
 static uint32_t eh_uleb(Core& c, uint32_t& p) {
   uint32_t r = 0; int sh = 0;
@@ -167,11 +166,10 @@ static uint32_t sstr_new(Core& c, const std::string& s) {
 }
 // The empty string of libstdc++ has a header that is never freed.
 static uint32_t sstr_empty(Core& c) {
-  static uint32_t cached = 0;
-  if (cached && c.mem.mapped(cached)) return cached;
-  cached = sstr_new(c, std::string()) - kCowHeader;
-  c.mem.write32(cached + 8, 0xFFFFFFFFu);   // never freed
-  return cached + kCowHeader;
+  if (c.sstr_empty_hdr && c.mem.mapped(c.sstr_empty_hdr)) return c.sstr_empty_hdr + kCowHeader;
+  c.sstr_empty_hdr = sstr_new(c, std::string()) - kCowHeader;
+  c.mem.write32(c.sstr_empty_hdr + 8, 0xFFFFFFFFu);   // never freed
+  return c.sstr_empty_hdr + kCowHeader;
 }
 static void sstr_free(Core& c, uint32_t obj) {
   uint32_t p = c.mem.read32(obj);
@@ -306,16 +304,16 @@ void install_objc_hle_runtime(Fwd& F) {
   F["___cxa_free_exception"] = [](Core& c) { c.guest_free(c.arg(0)); };
   F["___cxa_throw"] = [](Core& c) {
     uint32_t exc = c.arg(0), type = c.arg(1);
-    g_throw_type.clear();
-    if (type) g_throw_type = c.mem.cstring(c.mem.read32(type + 4), 128);
-    g_throw_from = c.symbol_near(c.cpu.r[14] & ~1u);
+    c.throw_type.clear();
+    if (type) c.throw_type = c.mem.cstring(c.mem.read32(type + 4), 128);
+    c.throw_from = c.symbol_near(c.cpu.r[14] & ~1u);
     // libstdc++ puts its own header in front of the thrown object and points
     // the unwind code at it. The header starts with the type we were given, so
     // that a wrong guess shows up at once.
     uint32_t ue = exc - 24;
     if (c.mem.read32(ue) != type) ue = exc - 20;
     if (c.mem.read32(ue) != type) ue = exc - 24;
-    for (uint32_t fc = sjlj_heads[c.eh_thread_key]; fc; fc = c.mem.read32(fc)) {
+    for (uint32_t fc = c.sjlj_heads[c.eh_thread_key]; fc; fc = c.mem.read32(fc)) {
       uint32_t lsda = c.mem.read32(fc + 28);
       if (!lsda) continue;
       int32_t site = (int32_t)c.mem.read32(fc + 4);
@@ -328,8 +326,25 @@ void install_objc_hle_runtime(Fwd& F) {
       c.mem.write32(fc + 8, ue);            // data[0]: the exception header
       c.mem.write32(fc + 12, value);        // data[1]: the catch index
       if (!eh_resume(c, fc)) continue;
-      sjlj_heads[c.eh_thread_key] = fc;
+      c.sjlj_heads[c.eh_thread_key] = fc;
       return;
+    }
+    // No frame of this context catches it. Write the chain that was walked into
+    // the report: on a phone there is no other way to see why the walk failed.
+    {
+      std::string chain;
+      uint32_t fc = c.sjlj_heads[c.eh_thread_key];
+      for (int i = 0; i < 16 && fc; i++, fc = c.mem.read32(fc)) {
+        char b[96];
+        snprintf(b, sizeof b, "\n[cxa]   frame %d fc=%08x site=%d lsda=%08x", i, fc,
+                 (int32_t)c.mem.read32(fc + 4), c.mem.read32(fc + 28));
+        chain += b;
+      }
+      char b[160];
+      snprintf(b, sizeof b, "\n[cxa] no handler for '%s' thrown from %s, context %u:",
+               c.throw_type.c_str(), c.throw_from.c_str(), c.eh_thread_key);
+      c.log += b;
+      c.log += chain.empty() ? " chain is empty" : chain;
     }
     std::string what = "C++ exception thrown";
     if (type) {
@@ -352,7 +367,7 @@ void install_objc_hle_runtime(Fwd& F) {
   // Say which exception and where, instead of walking on into a null write.
   auto terminate = [](Core& c) {
     std::string what = "std::terminate called from " + c.symbol_near(c.cpu.r[14] & ~1u);
-    if (!g_throw_type.empty()) what += ", last exception " + g_throw_type + " thrown from " + g_throw_from;
+    if (!c.throw_type.empty()) what += ", last exception " + c.throw_type + " thrown from " + c.throw_from;
     c.request_exit(134, what);
   };
   F["__ZSt9terminatev"] = terminate;
@@ -361,13 +376,13 @@ void install_objc_hle_runtime(Fwd& F) {
   F["___cxa_call_terminate"] = terminate;
   F["___gxx_personality_sj0"] = [](Core& c) { c.ret(0); };
   F["_Unwind_SjLj_Register"] = [](Core& c) {
-    uint32_t& head = sjlj_heads[c.eh_thread_key];
+    uint32_t& head = c.sjlj_heads[c.eh_thread_key];
     c.mem.write32(c.arg(0), head);
     head = c.arg(0);
     c.ret(0);
   };
   F["_Unwind_SjLj_Unregister"] = [](Core& c) {
-    uint32_t& head = sjlj_heads[c.eh_thread_key];
+    uint32_t& head = c.sjlj_heads[c.eh_thread_key];
     if (c.arg(0) == head) head = c.mem.read32(c.arg(0));
     c.ret(0);
   };
@@ -424,8 +439,10 @@ void install_objc_hle_runtime(Fwd& F) {
     struct tm out;
     memset(&out, 0, sizeof out);
     if (gmtime_r(&t, &out)) {}
-    static uint32_t block = 0;
-    if (!block) block = c.guest_alloc(48);
+    // The buffer belongs to the Core, not to a function static that a second
+    // run in the same process would find from the first run's heap.
+    if (!c.localtime_block) c.localtime_block = c.guest_alloc(48);
+    uint32_t block = c.localtime_block;
     int32_t f[9] = { out.tm_sec, out.tm_min, out.tm_hour, out.tm_mday, out.tm_mon, out.tm_year, out.tm_wday, out.tm_yday, out.tm_isdst };
     for (int i = 0; i < 9; i++) c.mem.write32(block + i * 4, (uint32_t)f[i]);
     c.mem.write32(block + 36, 0);           // tm_gmtoff

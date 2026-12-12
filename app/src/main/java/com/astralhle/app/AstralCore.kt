@@ -8,7 +8,7 @@ object AstralCore {
     @JvmStatic external fun run(execPath: String, deviceModel: String, maxInsns: Long, ramLimitMb: Int, forceRun: Boolean, sandbox: String): String
 
     // ---- live session: boot the game, then step one frame per call.
-    @JvmStatic external fun sessionStart(execPath: String, deviceModel: String, maxInsns: Long, ramLimitMb: Int, forceRun: Boolean, fps: Int, sandbox: String): Boolean
+    @JvmStatic external fun sessionStart(execPath: String, deviceModel: String, maxInsns: Long, ramLimitMb: Int, forceRun: Boolean, fps: Int, fbW: Int, fbH: Int, sandbox: String): Boolean
     @JvmStatic external fun sessionStep(): Boolean
     @JvmStatic external fun sessionWidth(): Int
     @JvmStatic external fun sessionHeight(): Int

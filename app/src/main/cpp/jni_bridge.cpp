@@ -63,7 +63,7 @@ Java_com_astralhle_app_AstralCore_run(JNIEnv* env, jclass, jstring execPath, jst
 
 // ---- live session: boot once, then step one frame per call and copy the picture out.
 extern "C" JNIEXPORT jboolean JNICALL
-Java_com_astralhle_app_AstralCore_sessionStart(JNIEnv* env, jclass, jstring execPath, jstring deviceModel, jlong maxInsns, jint ramLimitMb, jboolean forceRun, jint fps, jstring sandbox) {
+Java_com_astralhle_app_AstralCore_sessionStart(JNIEnv* env, jclass, jstring execPath, jstring deviceModel, jlong maxInsns, jint ramLimitMb, jboolean forceRun, jint fps, jint fbW, jint fbH, jstring sandbox) {
   const char* path = env->GetStringUTFChars(execPath, nullptr);
   const char* dev = env->GetStringUTFChars(deviceModel, nullptr);
   const char* box = env->GetStringUTFChars(sandbox, nullptr);
@@ -73,6 +73,10 @@ Java_com_astralhle_app_AstralCore_sessionStart(JNIEnv* env, jclass, jstring exec
     std::string exe(path ? path : "");
     g_session = new astral::Core();
     setup_core(*g_session, exe, dev, box, ramLimitMb, forceRun, fps);
+    // The screen size the game asks for, from the IPA's orientation: the core
+    // composes the picture at that size, so a landscape game is not squeezed
+    // into a portrait frame.
+    if (fbW > 0 && fbH > 0) { g_session->ui_fb_w = (uint32_t)fbW; g_session->ui_fb_h = (uint32_t)fbH; }
     astral::crash_trail_start(g_session->sandbox_dir);
     ok = g_session->start_session(exe, (uint64_t)maxInsns);
   } catch (...) {
