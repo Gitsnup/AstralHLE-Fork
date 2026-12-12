@@ -5,6 +5,8 @@
 #include <cstdio>
 #include <cstring>
 #include <cstdlib>
+#include <map>
+#include <set>
 
 namespace astral {
 
@@ -88,9 +90,14 @@ void install_hle(Core& core) {
   F["_atexit"] = [](Core& c) { c.ret(0); };
   F["___cxa_atexit"] = [](Core& c) { c.ret(0); };
   F["___cxa_finalize"] = [](Core& c) { c.ret(0); };
-  F["_mach_absolute_time"] = [](Core& c) { c.ret64(now_ns()); };
+  // Every clock runs on emulated time. A game that waits two seconds of clock
+  // waiting then waits two seconds of frames, however fast the host runs.
+  F["_mach_absolute_time"] = [](Core& c) { c.ret64((uint64_t)(c.emu_time * 1e9)); };
   F["_mach_timebase_info"] = [](Core& c) { uint32_t p = c.arg(0); c.mem.write32(p, 1); c.mem.write32(p + 4, 1); c.ret(0); };
   F["_mach_task_self"] = [](Core& c) { c.ret(0x103); };
+  // This device has no network interfaces, so the list of addresses is empty.
+  F["_getifaddrs"] = [](Core& c) { if (c.arg(0)) c.mem.write32(c.arg(0), 0); c.ret(0xFFFFFFFFu); };
+  F["_freeifaddrs"] = [](Core& c) { c.ret(0); };
   F["__dyld_image_count"] = [](Core& c) { c.ret(1); };
   F["__dyld_get_image_vmaddr_slide"] = [](Core& c) { c.ret(0); };
   F["__dyld_get_image_header"] = [](Core& c) { uint32_t a = 0; for (auto& s : c.info.segs) if (s.name == "__TEXT") a = s.vmaddr; c.ret(a); };
@@ -171,6 +178,23 @@ void install_hle(Core& core) {
     uint32_t p = c.arg(0); uint8_t ch = (uint8_t)c.arg(1); uint32_t last = 0;
     for (uint32_t i = 0;; i++) { uint8_t v = c.mem.read8(p + i); if (v == ch) last = p + i; if (!v) break; }
     c.ret(last); };
+  F["_strftime"] = [](Core& c) {
+    std::string fmt = c.mem.cstring(c.arg(1), 256);
+    std::string out(fmt.size() * 4 + 64, '\0');
+    // The guest writes its own struct tm; read the fields it is known to set.
+    int32_t f[9];
+    for (int i = 0; i < 9; i++) f[i] = (int32_t)c.mem.read32(c.arg(2) + i * 4);
+    struct tm t;
+    memset(&t, 0, sizeof t);
+    t.tm_sec = f[0]; t.tm_min = f[1]; t.tm_hour = f[2]; t.tm_mday = f[3];
+    t.tm_mon = f[4]; t.tm_year = f[5]; t.tm_wday = f[6]; t.tm_yday = f[7]; t.tm_isdst = f[8];
+    size_t n = strftime(&out[0], out.size(), fmt.c_str(), &t);
+    if (n) c.mem.write_bytes(c.arg(0), (const uint8_t*)out.c_str(), n + 1);
+    c.ret((uint32_t)n); };
+  F["_strpbrk"] = [](Core& c) {
+    std::string s = c.mem.cstring(c.arg(0), 1 << 20), acc = c.mem.cstring(c.arg(1), 4096);
+    size_t pos = s.find_first_of(acc);
+    c.ret(pos == std::string::npos ? 0 : c.arg(0) + (uint32_t)pos); };
   F["_strstr"] = [](Core& c) {
     std::string h = c.mem.cstring(c.arg(0), 1 << 20), n = c.mem.cstring(c.arg(1), 4096); size_t pos = h.find(n);
     c.ret(pos == std::string::npos ? 0 : c.arg(0) + (uint32_t)pos); };
@@ -181,6 +205,13 @@ void install_hle(Core& core) {
     std::string s = c.mem.cstring(c.arg(0), 128); char* end = nullptr; long v = strtol(s.c_str(), &end, (int)c.arg(2));
     if (c.arg(1)) c.mem.write32(c.arg(1), c.arg(0) + (uint32_t)(end - s.c_str())); c.ret((uint32_t)v); };
   F["_strtoul"] = F["_strtol"];
+  F["_strtod"] = [](Core& c) {
+    std::string s = c.mem.cstring(c.arg(0), 256); char* end = nullptr; double v = strtod(s.c_str(), &end);
+    if (c.arg(1)) c.mem.write32(c.arg(1), c.arg(0) + (uint32_t)(end - s.c_str()));
+    uint64_t b; std::memcpy(&b, &v, 8); c.ret64(b); };
+  F["_atof"] = [](Core& c) {
+    double v = atof(c.mem.cstring(c.arg(0), 256).c_str());
+    uint64_t b; std::memcpy(&b, &v, 8); c.ret64(b); };
   F["_toupper"] = [](Core& c) { c.ret((uint32_t)toupper((int)c.arg(0))); };
   F["_tolower"] = [](Core& c) { c.ret((uint32_t)tolower((int)c.arg(0))); };
   F["__tolower"] = F["_tolower"];
@@ -433,12 +464,68 @@ void install_hle(Core& core) {
   F["_srand"] = [](Core& c) { rng = c.arg(0); }; F["_srandom"] = F["_srand"];
   F["_rand"] = [](Core& c) { rng = rng * 1103515245u + 12345u; c.ret((rng >> 8) & 0x7FFFFFFF); }; F["_random"] = F["_rand"];
 
+  // ---------------------------------------------------------------- OpenAL
+  // There is no sound device behind this: the audio engine mixes the streams
+  // itself. These calls only hand out ids so the game's sound thread can run.
+  static uint32_t al_next_id = 1;
+  F["_alcOpenDevice"] = [](Core& c) { c.ret(0xA1); };
+  F["_alcCreateContext"] = [](Core& c) { c.ret(0xA2); };
+  F["_alcMakeContextCurrent"] = [](Core& c) { c.ret(1); };
+  F["_alcProcessContext"] = [](Core& c) { c.ret(0); };
+  F["_alcSuspendContext"] = [](Core& c) { c.ret(0); };
+  F["_alcDestroyContext"] = [](Core& c) { c.ret(1); };
+  F["_alcCloseDevice"] = [](Core& c) { c.ret(1); };
+  F["_alGenSources"] = [](Core& c) {
+    uint32_t n = c.arg(0), p = c.arg(1);
+    for (uint32_t i = 0; i < n && p; i++) c.mem.write32(p + i * 4, al_next_id++);
+    c.ret(0);
+  };
+  F["_alGenBuffers"] = F["_alGenSources"];
+  for (const char* n : { "_alDeleteSources", "_alDeleteBuffers", "_alSourcei", "_alSourcef", "_alSource3f",
+                         "_alSourcePause", "_alBufferData",
+                         "_alListenerf", "_alListener3f", "_alListenerfv", "_alDistanceModel", "_alDopplerFactor" })
+    F[n] = [](Core& c) { c.ret(0); };
+  // A game that streams its music checks how many buffers were played, unqueues
+  // them, fills them again and requeues them. Report every queued buffer as
+  // played, or that thread waits for ever and the music never starts.
+  static std::map<uint32_t, uint32_t> al_queued;
+  static std::set<uint32_t> al_playing;
+  F["_alSourceQueueBuffers"] = [](Core& c) { al_queued[c.arg(0)] += c.arg(1); c.ret(0); };
+  F["_alSourceUnqueueBuffers"] = [](Core& c) {
+    uint32_t src = c.arg(0), n = c.arg(1), p = c.arg(2), have = al_queued[src];
+    if (n > have) n = have;
+    for (uint32_t i = 0; i < n; i++) if (p) c.mem.write32(p + i * 4, 0x2000u + i);
+    al_queued[src] = have - n;
+    c.ret(0);
+  };
+  F["_alSourcePlay"] = [](Core& c) { al_playing.insert(c.arg(0)); c.ret(0); };
+  F["_alSourceStop"] = [](Core& c) { al_playing.erase(c.arg(0)); c.ret(0); };
+  F["_alGetSourcei"] = [](Core& c) {
+    uint32_t src = c.arg(0), what = c.arg(1), p = c.arg(2), v = 0;
+    if (what == 0x1016) v = al_queued[src];                        // AL_BUFFERS_PROCESSED
+    else if (what == 0x1015) v = al_queued[src];                   // AL_BUFFERS_QUEUED
+    // AL_SOURCE_STATE reports AL_STOPPED, so a game that waits for a sound to
+    // end goes on at once: there is no mixer here to end it.
+    else if (what == 0x1010) v = 0x1014u;
+    if (p) c.mem.write32(p, v);
+    c.ret(0);
+  };
+  F["_alGetSourcef"] = [](Core& c) { if (c.arg(2)) c.mem.write32(c.arg(2), 0); c.ret(0); };
+
   // ---------------------------------------------------------------- time
-  F["_time"] = [](Core& c) { uint32_t t = (uint32_t)(now_ns() / 1000000000ull) + 1230768000u; if (c.arg(0)) c.mem.write32(c.arg(0), t); c.ret(t); };
+  F["_time"] = [](Core& c) { uint32_t t = 1230768000u + (uint32_t)c.emu_time; if (c.arg(0)) c.mem.write32(c.arg(0), t); c.ret(t); };
   F["_gettimeofday"] = [](Core& c) {
-    uint64_t ns = now_ns(); uint32_t p = c.arg(0);
-    if (p) { c.mem.write32(p, (uint32_t)(ns / 1000000000ull) + 1230768000u); c.mem.write32(p + 4, (uint32_t)((ns / 1000) % 1000000)); }
+    uint32_t p = c.arg(0);
+    if (getenv("ASTRAL_TIMEDBG")) {
+      static int n = 0;
+      if (++n <= 25) fprintf(stderr, "TIME gettimeofday emu=%.4f frame=%u\n", c.emu_time, c.frames_run);
+    }
+    if (p) {
+      c.mem.write32(p, 1230768000u + (uint32_t)c.emu_time);
+      c.mem.write32(p + 4, (uint32_t)((c.emu_time - (double)(uint32_t)c.emu_time) * 1e6));
+    }
     c.ret(0); };
+  F["_clock"] = [](Core& c) { c.ret((uint32_t)(c.emu_time * 1000000.0)); };
   for (const char* n : {"_usleep", "_sleep", "_nanosleep", "_sched_yield"}) F[n] = [](Core& c) { c.ret(0); };
 
   // ---------------------------------------------------------------- pthread (single threaded for now)
@@ -462,6 +549,8 @@ void install_hle(Core& core) {
   MATH_F1("ceil", std::ceil(x)) MATH_F1("fabs", std::fabs(x)) MATH_F1("exp", std::exp(x)) MATH_F1("log", std::log(x)) MATH_F1("atan", std::atan(x))
   MATH_F1("asin", std::asin(x)) MATH_F1("acos", std::acos(x)) MATH_F1("log10", std::log10(x))
   F["_powf"] = [](Core& c) { ret_float(c, std::pow(bits_to_float(c.arg(0)), bits_to_float(c.arg(1)))); };
+  F["_exp2f"] = [](Core& c) { ret_float(c, std::exp2(bits_to_float(c.arg(0)))); };
+  F["_exp2"] = [](Core& c) { ret_double(c, std::exp2(bits_to_double(c.arg(0), c.arg(1)))); };
   F["_pow"] = [](Core& c) { ret_double(c, std::pow(bits_to_double(c.arg(0), c.arg(1)), bits_to_double(c.arg(2), c.arg(3)))); };
   F["_atan2f"] = [](Core& c) { ret_float(c, std::atan2(bits_to_float(c.arg(0)), bits_to_float(c.arg(1)))); };
   F["_atan2"] = [](Core& c) { ret_double(c, std::atan2(bits_to_double(c.arg(0), c.arg(1)), bits_to_double(c.arg(2), c.arg(3)))); };

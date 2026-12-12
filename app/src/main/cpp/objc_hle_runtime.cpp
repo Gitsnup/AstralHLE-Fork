@@ -3,6 +3,7 @@
 #include <unistd.h>
 #include <sys/stat.h>
 #include "objc_internal.h"
+#include "crypto.h"
 #include "gles.h"
 #include <algorithm>
 #include <cstdio>
@@ -56,59 +57,63 @@ static uint32_t eh_value(Core& c, uint8_t enc, uint32_t& p, uint32_t field) {
     case 0x0b: v = c.mem.read32(p); p += 4; break;
     default: return 0;
   }
-  if (enc & 0x80) v = v ? c.mem.read32(v) : 0;
   if ((enc & 0x70) == 0x10) v += field;      // pcrel
+  if (enc & 0x80) v = v ? c.mem.read32(v) : 0;  // indirect
   return v;
 }
-// Landing pad number for call site SITE in the frame that owns LSDA, or 0 when
-// the frame has no handler for TYPE (a null TYPE matches catch (...)).
-// The call-site table holds one entry of four numbers per call site: start,
-// length, landing pad and action. The setjmp record keeps the call-site number
-// in its own field, so SITE counts entries, not fields.
-static uint32_t eh_landing_pad(Core& c, uint32_t lsda, uint32_t site, uint32_t type, uint32_t& selector) {
+// One frame of the setjmp exception chain, read the way libstdc++ reads it.
+// SITE is the call-site number the frame stored before its last call. The
+// call-site table of a setjmp build holds two numbers per call site: the
+// landing pad and the action to run. Returns true when this frame catches
+// TYPE; PAD is then the number the frame's own switch jumps on and VALUE the
+// catch index the handler reads back.
+static bool eh_frame_handler(Core& c, uint32_t lsda, int32_t site, uint32_t type,
+                             uint32_t& pad, uint32_t& value) {
+  if (site <= 0) return false;              // -1 means no action, 0 means terminate
   uint32_t p = lsda;
   uint8_t lp_enc = c.mem.read8(p++);
   if (lp_enc != 0xff) eh_value(c, lp_enc, p, lsda);
   uint8_t tt_enc = c.mem.read8(p++);
-  uint32_t tt_base = 0;
-  if (tt_enc != 0xff) { uint32_t off = eh_uleb(c, p); tt_base = p + off; }
-  c.mem.read8(p++);                                            // call-site format
-  uint32_t cs_end = p + eh_uleb(c, p);
-  if (p + 4 > cs_end || !site) return 0;
-  for (uint32_t i = 1; i < site; i++) {
-    for (int k = 0; k < 4; k++) eh_uleb(c, p);
-    if (p >= cs_end) return 0;
+  uint32_t tt_slot = 0;
+  if (tt_enc != 0xff) { uint32_t off = eh_uleb(c, p); tt_slot = p + off; }
+  c.mem.read8(p++);                         // call-site encoding
+  uint32_t action_table = p + eh_uleb(c, p);
+  uint32_t cs_lp = 0, cs_action = 0;
+  for (int32_t i = 0; i < site; i++) {
+    if (p >= action_table) return false;
+    cs_lp = eh_uleb(c, p);
+    cs_action = eh_uleb(c, p);
   }
-  uint32_t start_pc = eh_uleb(c, p);                           // first instruction
-  uint32_t span = eh_uleb(c, p);                               // length
-  uint32_t pad = eh_uleb(c, p);
-  uint32_t action = eh_uleb(c, p);
-  if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "  LSDA %08x site %u start %u len %u pad %u action %u\n", lsda, site, start_pc, span, pad, action);
-  // A site with no action only runs cleanups. Its landing pad is not a catch,
-  // so the search goes on in the next frame instead of ending the run.
-  if (!pad || !action) return 0;
-  uint32_t ap = cs_end + action - 1;
-  for (int guard = 0; guard < 16; guard++) {
+  if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "  LSDA %08x site %d pad %u action %u\n", lsda, site, cs_lp, cs_action);
+  // The landing pad number stored here is one less than the pad itself, so zero
+  // is a real pad. A site without an action only runs cleanups, and this core
+  // does not run those.
+  if (!cs_action) return false;
+  uint32_t ap = action_table + cs_action - 1;
+  for (int guard = 0; guard < 32; guard++) {
     int32_t filter = eh_sleb(c, ap);
-    uint32_t index = (uint32_t)filter >> 1;
-    bool match = index == 0;                                   // catch (...)
-    if (!match && tt_base) {
-      uint32_t slot = tt_base + (index - 1) * 4, q = slot;
-      uint32_t ti = eh_value(c, tt_enc & 0x0f, q, slot);
-      if (!type || ti == type) match = true;
-      else if (ti && type) {
-        // The same class thrown from another file has a different typeinfo
-        // pointer but the same name, so compare names too.
+    int32_t disp = eh_sleb(c, ap);          // distance to the next action
+    if (filter > 0) {                       // a positive number is a catch
+      uint32_t ti = 0;
+      if (tt_enc != 0xff) {                 // the type table grows downwards
+        uint32_t q = tt_slot - (uint32_t)filter * 4;   // an offset from its own slot
+        ti = eh_value(c, tt_enc, q, q);
+      }
+      bool match = ti == 0;                 // no type entry: catch (...)
+      if (!match && type) {
+        // The same class in another file has a different typeinfo pointer but
+        // the same name, so compare the names.
         std::string a = c.mem.cstring(c.mem.read32(ti + 4), 200);
         std::string b = c.mem.cstring(c.mem.read32(type + 4), 200);
         match = !a.empty() && a == b;
+        if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "    catch %s vs %s -> %d\n", a.c_str(), b.c_str(), (int)match);
       }
+      if (match) { pad = cs_lp; value = (uint32_t)filter; return true; }
     }
-    if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "    filter %d index %u match %d\n", filter, index, (int)match);
-    if (match) { selector = index; return pad; }
-    if (!(filter & 1)) break;
+    if (!disp) return false;
+    ap = (uint32_t)((int32_t)ap + disp);
   }
-  return 0;
+  return false;
 }
 // Returns to the frame that owns FC, the way longjmp (fc->jbuf, 1) does.
 // The compiler writes the buffer itself, right before it registers the
@@ -301,23 +306,24 @@ void install_objc_hle_runtime(Fwd& F) {
     g_throw_type.clear();
     if (type) g_throw_type = c.mem.cstring(c.mem.read32(type + 4), 128);
     g_throw_from = c.symbol_near(c.cpu.r[14] & ~1u);
+    // libstdc++ puts its own header in front of the thrown object and points
+    // the unwind code at it. The header starts with the type we were given, so
+    // that a wrong guess shows up at once.
+    uint32_t ue = exc - 24;
+    if (c.mem.read32(ue) != type) ue = exc - 20;
+    if (c.mem.read32(ue) != type) ue = exc - 24;
     for (uint32_t fc = sjlj_head; fc; fc = c.mem.read32(fc)) {
-      uint32_t site = c.mem.read32(fc + 4), lsda = c.mem.read32(fc + 28);
-      if (!lsda || site > 4096) continue;
-      uint32_t selector = 0;
-      if (getenv("ASTRAL_EHDBG")) {
-        std::string hx;
-        for (int k = 0; k < 8; k++) { char b[8]; snprintf(b, sizeof b, " %02x", c.mem.read8(lsda + k)); hx += b; }
-        fprintf(stderr, "EH fc=%08x site=%u lsda=%08x bytes:%s\n", fc, site, lsda, hx.c_str());
-      }
-      uint32_t pad = eh_landing_pad(c, lsda, site, type, selector);
-      if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "  -> pad=%u\n", pad);
-      if (!pad) continue;
-      // The frame keeps the call-site number in its own field: the code after
-      // the setjmp switches on that number to reach the landing pad, so it must
-      // not be replaced here.
-      c.mem.write32(fc + 8, exc);           // data[0]: the exception object
-      c.mem.write32(fc + 12, selector);     // data[1]: selector
+      uint32_t lsda = c.mem.read32(fc + 28);
+      if (!lsda) continue;
+      int32_t site = (int32_t)c.mem.read32(fc + 4);
+      if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "EH fc=%08x site=%d lsda=%08x\n", fc, site, lsda);
+      uint32_t pad = 0, value = 0;
+      if (!eh_frame_handler(c, lsda, site, type, pad, value)) continue;
+      // The frame's code switches on this number after the setjmp returns, and
+      // the handler reads the exception back out of the record.
+      c.mem.write32(fc + 4, pad);
+      c.mem.write32(fc + 8, ue);            // data[0]: the exception header
+      c.mem.write32(fc + 12, value);        // data[1]: the catch index
       if (!eh_resume(c, fc)) continue;
       sjlj_head = fc;
       return;
@@ -361,13 +367,84 @@ void install_objc_hle_runtime(Fwd& F) {
     c.ret(0);
   };
   F["_Unwind_SjLj_Raise_Exception"] = [](Core& c) { c.request_exit(134, "unhandled SjLj exception"); };
-  F["_Unwind_SjLj_Resume"] = [](Core& c) { c.request_exit(134, "unhandled SjLj exception (resume)"); };
-  F["___floatdisf"] = [](Core& c) {   // double in r0:r1 -> float in r0
+  F["_Unwind_SjLj_Resume"] = [](Core& c) {
+    if (getenv("ASTRAL_EHDBG")) {
+      uint32_t ue = c.arg(0), type = ue ? c.mem.read32(ue - 24) : 0;
+      std::string n = type ? c.mem.cstring(c.mem.read32(type + 4), 128) : std::string();
+      fprintf(stderr, "RESUME ue=%08x type=%08x %s from %s\n", ue, type, n.c_str(), c.symbol_near(c.cpu.r[14] & ~1u).c_str());
+    }
+    c.request_exit(134, "unhandled SjLj exception (resume)");
+  };
+  // The name says what it does: d i means a 64-bit integer, sf a single
+  // float. The game divides a microsecond count with it, so a wrong reading
+  // here makes its clock stand still and its splash never end.
+  F["___floatdisf"] = [](Core& c) {
+    int64_t v = (int64_t)(((uint64_t)c.cpu.r[1] << 32) | c.cpu.r[0]);
+    c.ret(c.float_to_bits((float)v));
+  };
+  F["___aeabi_l2f"] = F["___floatdisf"];
+  F["___floatundisf"] = [](Core& c) {
+    uint64_t v = ((uint64_t)c.cpu.r[1] << 32) | c.cpu.r[0];
+    c.ret(c.float_to_bits((float)v));
+  };
+  F["___aeabi_ul2f"] = F["___floatundisf"];
+  F["___floatdidf"] = [](Core& c) {   // 64-bit integer in r0:r1 -> double in r0:r1
+    int64_t v = (int64_t)(((uint64_t)c.cpu.r[1] << 32) | c.cpu.r[0]);
+    double d = (double)v;
+    uint64_t bits;
+    memcpy(&bits, &d, sizeof bits);
+    c.ret64(bits);
+  };
+  F["___floatundidf"] = [](Core& c) {
+    uint64_t v = ((uint64_t)c.cpu.r[1] << 32) | c.cpu.r[0];
+    double d = (double)v;
+    uint64_t bits;
+    memcpy(&bits, &d, sizeof bits);
+    c.ret64(bits);
+  };
+  F["___fixdfdi"] = [](Core& c) {   // double in r0:r1 -> 64-bit integer in r0:r1
     uint64_t bits = ((uint64_t)c.cpu.r[1] << 32) | c.cpu.r[0];
     double d;
     memcpy(&d, &bits, sizeof d);
-    c.ret(c.float_to_bits((float)d));
+    c.ret64((uint64_t)(int64_t)d);
   };
+  F["___fixunsdfdi"] = [](Core& c) {
+    uint64_t bits = ((uint64_t)c.cpu.r[1] << 32) | c.cpu.r[0];
+    double d;
+    memcpy(&d, &bits, sizeof d);
+    c.ret64(d > 0 ? (uint64_t)d : 0);
+  };
+  F["_localtime"] = [](Core& c) {
+    time_t t = (time_t)(int32_t)c.arg(0);
+    struct tm out;
+    memset(&out, 0, sizeof out);
+    if (gmtime_r(&t, &out)) {}
+    static uint32_t block = 0;
+    if (!block) block = c.guest_alloc(48);
+    int32_t f[9] = { out.tm_sec, out.tm_min, out.tm_hour, out.tm_mday, out.tm_mon, out.tm_year, out.tm_wday, out.tm_yday, out.tm_isdst };
+    for (int i = 0; i < 9; i++) c.mem.write32(block + i * 4, (uint32_t)f[i]);
+    c.mem.write32(block + 36, 0);           // tm_gmtoff
+    c.mem.write32(block + 40, 0);           // tm_zone
+    c.ret(block);
+  };
+  F["_CFUUIDCreate"] = [](Core& c) { c.ret(0xCF01); };
+  F["_CFUUIDCreateString"] = [](Core& c) { c.ret(nsstring(c, "00000000-0000-0000-0000-000000000000")); };
+  F["_CFBitVectorCreate"] = [](Core& c) { c.ret(0xCF02); };
+  F["_CFBitVectorCreateMutableCopy"] = [](Core& c) { c.ret(0xCF03); };
+  F["_CFBitVectorSetCount"] = [](Core& c) { c.ret(0); };
+  F["_CFBitVectorSetBitAtIndex"] = [](Core& c) { c.ret(0); };
+  F["_CFRelease"] = [](Core& c) { c.ret(0); };
+  // NSLock always lets the game in: there is no other thread to fight with.
+  F["NSLock|self"] = [](Core& c) { c.ret(c.cpu.r[0]); };
+  F["NSLock|tryLock"] = [](Core& c) { c.ret(1); };
+  F["NSLock|lock"] = [](Core& c) { c.ret(0); };
+  F["NSLock|unlock"] = [](Core& c) { c.ret(0); };
+  F["NSRecursiveLock|self"] = F["NSLock|self"];
+  F["NSRecursiveLock|tryLock"] = F["NSLock|tryLock"];
+  F["NSRecursiveLock|lock"] = F["NSLock|lock"];
+  F["NSRecursiveLock|unlock"] = F["NSLock|unlock"];
+  // Saving a keyed archive is not needed for play: report success and drop it.
+  F["NSKeyedArchiver|archiveRootObject:toFile:"] = [](Core& c) { c.ret(1); };
   // ARM integer division helpers (__aeabi style, Apple names)
   F["___divsi3"] = [](Core& c) {
     int32_t a = (int32_t)c.arg(0), b = (int32_t)c.arg(1);
@@ -376,6 +453,29 @@ void install_objc_hle_runtime(Fwd& F) {
   F["___udivsi3"] = [](Core& c) {
     uint32_t a = c.arg(0), b = c.arg(1);
     c.ret(b ? a / b : 0);
+  };
+  // 64-bit divides. The argument is split across r0:r1 and r2:r3.
+  F["___divdi3"] = [](Core& c) {
+    int64_t a = (int64_t)(((uint64_t)c.arg(1) << 32) | c.arg(0));
+    int64_t b = (int64_t)(((uint64_t)c.arg(3) << 32) | c.arg(2));
+    int64_t v = b ? a / b : 0;
+    c.ret64((uint64_t)v);
+  };
+  F["___udivdi3"] = [](Core& c) {
+    uint64_t a = ((uint64_t)c.arg(1) << 32) | c.arg(0);
+    uint64_t b = ((uint64_t)c.arg(3) << 32) | c.arg(2);
+    c.ret64(b ? a / b : 0);
+  };
+  F["___moddi3"] = [](Core& c) {
+    int64_t a = (int64_t)(((uint64_t)c.arg(1) << 32) | c.arg(0));
+    int64_t b = (int64_t)(((uint64_t)c.arg(3) << 32) | c.arg(2));
+    int64_t v = b ? a % b : 0;
+    c.ret64((uint64_t)v);
+  };
+  F["___umoddi3"] = [](Core& c) {
+    uint64_t a = ((uint64_t)c.arg(1) << 32) | c.arg(0);
+    uint64_t b = ((uint64_t)c.arg(3) << 32) | c.arg(2);
+    c.ret64(b ? a % b : 0);
   };
   F["___modsi3"] = [](Core& c) {
     int32_t a = (int32_t)c.arg(0), b = (int32_t)c.arg(1);
@@ -423,8 +523,33 @@ void install_objc_hle_runtime(Fwd& F) {
     uint32_t sz = c.arg(1), n = c.arg(2);
     std::vector<uint8_t> t((size_t)sz * n);
     size_t got = fread(t.data(), sz ? sz : 1, sz ? n : 0, f);
-    if (got) c.mem.write_bytes(c.arg(0), t.data(), got);
+    if (getenv("ASTRAL_IODBG")) fprintf(stderr, "IO fread h=%08x sz=%u n=%u got=%zu\n", c.arg(3), sz, n, got);
+    // fread counts items, and one item holds SZ bytes.
+    if (got) c.mem.write_bytes(c.arg(0), t.data(), got * (sz ? sz : 1));
     c.ret((uint32_t)got);
+  };
+  // Lua reads a script a line at a time, so these are needed to load one.
+  F["_fgets"] = [](Core& c) {
+    auto it = g_files.find(c.arg(2));
+    FILE* f = it == g_files.end() ? nullptr : it->second;
+    if (!f || !c.arg(0) || !c.arg(1)) { c.ret(0); return; }
+    std::vector<char> t((size_t)c.arg(1) + 1);
+    if (!fgets(t.data(), (int)c.arg(1), f)) { if (getenv("ASTRAL_IODBG")) fprintf(stderr, "IO fgets h=%08x end\n", c.arg(2)); c.ret(0); return; }
+    if (getenv("ASTRAL_IODBG")) fprintf(stderr, "IO fgets h=%08x n=%u line=%zu\n", c.arg(2), c.arg(1), strlen(t.data()));
+    size_t len = strlen(t.data());
+    c.mem.write_bytes(c.arg(0), (const uint8_t*)t.data(), len + 1);
+    c.ret(c.arg(0));
+  };
+  F["_getc"] = [](Core& c) {
+    auto it = g_files.find(c.arg(0));
+    FILE* f = it == g_files.end() ? nullptr : it->second;
+    c.ret(f ? (uint32_t)getc(f) : 0xFFFFFFFFu);
+  };
+  F["_fgetc"] = F["_getc"];
+  F["_ungetc"] = [](Core& c) {
+    auto it = g_files.find(c.arg(1));
+    FILE* f = it == g_files.end() ? nullptr : it->second;
+    c.ret(f ? (uint32_t)ungetc((int)c.arg(0), f) : 0xFFFFFFFFu);
   };
   F["_fwrite"] = [](Core& c) {
     auto it = g_files.find(c.arg(3));
@@ -485,6 +610,16 @@ void install_objc_hle_runtime(Fwd& F) {
     std::string hp = host_path(c, c.mem.cstring(c.arg(0), 1024));
     c.ret(hp.empty() ? 0xFFFFFFFFu : (uint32_t)mkdir(hp.c_str(), 0777));
   };
+  F["_memset_pattern16"] = [](Core& c) {
+    uint32_t dst = c.arg(0), pat = c.arg(1), len = c.arg(2);
+    if (!len) { c.ret(0); return; }
+    uint8_t p[16] = { 0 };
+    if (pat) c.mem.read_bytes(pat, p, 16);
+    std::vector<uint8_t> t(len);
+    for (uint32_t i = 0; i < len; i++) t[i] = p[i & 15];
+    c.mem.write_bytes(dst, t.data(), len);
+    c.ret(0);
+  };
   F["_remove"] = [](Core& c) { std::string p = host_path(c, c.mem.cstring(c.arg(0), 1024)); c.ret((uint32_t)remove(p.c_str())); };
 
   // ---- NSException / assertions / logging
@@ -506,6 +641,48 @@ void install_objc_hle_runtime(Fwd& F) {
   F["_NSInvalidArgumentException"] = F["_NSInternalInconsistencyException"];
   F["_NSAssertionHandler"] = F["_NSInternalInconsistencyException"];
   F["_objc_exception_throw"] = [](Core& c) { c.request_exit(134, "Objective-C exception thrown"); };
+
+  // ---- CommonCrypto. Angry Birds decrypts its Lua scripts with CCCrypt.
+  F["_CC_SHA1"] = [](Core& c) {
+    uint32_t src = c.arg(0), len = c.arg(1), out = c.arg(2);
+    std::vector<uint8_t> t(len);
+    if (len) c.mem.read_bytes(src, t.data(), len);
+    uint8_t md[20];
+    sha1(t.data(), len, md);
+    if (out) c.mem.write_bytes(out, md, 20);
+    c.ret(out);
+  };
+  F["_CCCrypt"] = [](Core& c) {
+    uint32_t op = c.arg(0), alg = c.arg(1), opt = c.arg(2), key = c.arg(3);
+    uint32_t keylen = c.arg(4), iv = c.arg(5), in = c.arg(6), inlen = c.arg(7);
+    uint32_t out = c.arg(8), outavail = c.arg(9), moved = c.arg(10);
+    if (getenv("ASTRAL_IODBG"))
+      fprintf(stderr, "IO CCCrypt op=%u alg=%u opt=%u keylen=%u inlen=%u outavail=%u\n", op, alg, opt, keylen, inlen, outavail);
+    std::vector<uint8_t> k(keylen), v(iv ? 16 : 0), d(inlen);
+    if (keylen) c.mem.read_bytes(key, k.data(), keylen);
+    if (iv) c.mem.read_bytes(iv, v.data(), 16);
+    if (inlen) c.mem.read_bytes(in, d.data(), inlen);
+    std::vector<uint8_t> o(outavail);
+    size_t used = 0;
+    int rc;
+    if (alg == 0) {
+      rc = aes_crypt(op == 1, (opt & 2) != 0, (opt & 1) != 0, k.data(), keylen, iv ? v.data() : nullptr,
+                     d.data(), inlen, o.data(), outavail, &used);
+    } else {
+      rc = -4300;   // kCCUnimplemented: this game only asks for AES.
+    }
+    if (rc == 0) {
+      if (used) c.mem.write_bytes(out, o.data(), used);
+      if (moved) c.mem.write32(moved, (uint32_t)used);
+    }
+    if (const char* dump = getenv("ASTRAL_CCDUMP")) {
+      static int n = 0;
+      char path[512];
+      snprintf(path, sizeof path, "%s/cc%02d.bin", dump, n++);
+      if (FILE* f = fopen(path, "wb")) { if (rc == 0 && used) fwrite(o.data(), 1, used, f); fclose(f); }
+    }
+    c.ret((uint32_t)rc);
+  };
 }
 
 }  // namespace astral

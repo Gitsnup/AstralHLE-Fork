@@ -65,8 +65,11 @@ class Core {
     bool thumb = false, ready = false, finished = false;
     uint32_t stack = 0;                    // base of the stack we gave it
     uint32_t tag = 0;                      // selector, when the loop was posted to us
+    uint32_t obj = 0;                      // its NSThread, so currentThread is stable
   };
   std::vector<GuestThread> threads;
+  uint32_t thread_index = 0;               // the thread whose slice is running now
+  uint32_t ns_main_thread = 0;             // NSThread of the main thread
   uint32_t thread_slice = 300000;          // instructions a thread may run per frame
   bool thread_running = false;             // we are inside a guest thread's slice
   bool thread_end = false;                 // that thread asked to end

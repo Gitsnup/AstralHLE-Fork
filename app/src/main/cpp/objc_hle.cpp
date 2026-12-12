@@ -205,6 +205,80 @@ void install_objc_hle(Core& core) {
     c.ret(nsstring(c, a + "." + b));
   };
   F["NSString|stringByAppendingString:"] = [](Core& c) { c.ret(nsstring(c, nsstring_read(c, c.cpu.r[0]) + nsstring_read(c, c.oarg(0)))); };
+  F["NSString|compare:options:"] = [](Core& c) {
+    std::string a = nsstring_read(c, c.cpu.r[0]), b = nsstring_read(c, c.oarg(0));
+    c.ret((uint32_t)(a < b ? -1 : a > b ? 1 : 0));
+  };
+  F["NSString|stringByReplacingOccurrencesOfString:withString:"] = [](Core& c) {
+    std::string s = nsstring_read(c, c.cpu.r[0]), f = nsstring_read(c, c.oarg(0)), t = nsstring_read(c, c.oarg(1));
+    if (f.empty()) { c.ret(c.cpu.r[0]); return; }
+    size_t p = 0;
+    while ((p = s.find(f, p)) != std::string::npos) { s.replace(p, f.size(), t); p += t.size(); }
+    c.ret(nsstring(c, s));
+  };
+  F["NSString|componentsSeparatedByString:"] = [](Core& c) {
+    std::string s = nsstring_read(c, c.cpu.r[0]), sep = nsstring_read(c, c.oarg(0));
+    std::vector<uint32_t> parts;
+    if (sep.empty()) { parts.push_back(nsstring(c, s)); }
+    else {
+      size_t p = 0, q;
+      while ((q = s.find(sep, p)) != std::string::npos) { parts.push_back(nsstring(c, s.substr(p, q - p))); p = q + sep.size(); }
+      parts.push_back(nsstring(c, s.substr(p)));
+    }
+    c.ret(nsarray(c, parts));
+  };
+  F["NSString|lengthOfBytesUsingEncoding:"] = [](Core& c) { c.ret((uint32_t)nsstring_read(c, c.cpu.r[0]).size()); };
+  F["NSString|stringWithCString:encoding:"] = [](Core& c) { c.ret(nsstring(c, c.mem.cstring(c.oarg(0), 1 << 20))); };
+  F["NSMutableString|stringWithCapacity:"] = [](Core& c) { c.ret(nsstring(c, std::string())); };
+  F["NSString|stringByAppendingFormat:"] = [](Core& c) { c.ret(nsstring(c, nsstring_read(c, c.cpu.r[0]))); };
+  // A number prints as its value; the games here only show counters with it.
+  F["NSNumber|stringValue"] = [](Core& c) {
+    uint32_t o = c.cpu.r[0];
+    int32_t v = (int32_t)c.mem.read32(o + 4);
+    c.ret(nsstring(c, std::to_string(v)));
+  };
+  F["NSArray|arrayByAddingObject:"] = [](Core& c) {
+    uint32_t a = c.cpu.r[0], n = c.mem.read32(a + 4), d = c.mem.read32(a + 8);
+    std::vector<uint32_t> v;
+    for (uint32_t i = 0; i < n && d; i++) v.push_back(c.mem.read32(d + i * 4));
+    v.push_back(c.oarg(0));
+    c.ret(nsarray(c, v));
+  };
+  F["NSMutableData|data"] = [](Core& c) { c.ret(nsdata(c, {})); };
+  // Fast enumeration: the loop asks for a batch of objects, then for none.
+  auto fast_enum = [](Core& c) {
+    uint32_t self = c.cpu.r[0], state = c.oarg(0);
+    uint32_t n = c.mem.read32(self + 4), d = c.mem.read32(self + 8);
+    uint32_t pos = state ? c.mem.read32(state) : n;
+    if (!state || !d || pos >= n) { c.ret(0); return; }
+    c.mem.write32(state, n);              // the next call finds it done
+    c.mem.write32(state + 4, d + pos * 4);
+    c.mem.write32(state + 8, state + 20); // mutations pointer
+    c.mem.write32(state + 20, 1);
+    c.ret(n - pos);
+  };
+  F["NSArray|countByEnumeratingWithState:objects:count:"] = fast_enum;
+  F["NSMutableArray|countByEnumeratingWithState:objects:count:"] = fast_enum;
+  F["NSSet|countByEnumeratingWithState:objects:count:"] = fast_enum;
+  F["NSMutableSet|countByEnumeratingWithState:objects:count:"] = fast_enum;
+  F["NSMutableDictionary|countByEnumeratingWithState:objects:count:"] = [](Core& c) { c.ret(0); };
+  F["NSDictionary|countByEnumeratingWithState:objects:count:"] = [](Core& c) { c.ret(0); };
+  F["NSLocale|currentLocale"] = [](Core& c) { c.ret(c.objc_new_object("NSLocale", 8)); };
+  F["NSLocale|localeIdentifier"] = [](Core& c) { c.ret(nsstring(c, "en_US")); };
+  F["NSString|uppercaseString"] = [](Core& c) {
+    std::string s = nsstring_read(c, c.cpu.r[0]);
+    for (auto& ch : s) ch = (char)toupper((unsigned char)ch);
+    c.ret(nsstring(c, s));
+  };
+  F["NSTimeZone|localTimeZone"] = [](Core& c) { c.ret(c.objc_new_object("NSTimeZone", 8)); };
+  F["NSTimeZone|systemTimeZone"] = F["NSTimeZone|localTimeZone"];
+  F["NSTimeZone|secondsFromGMT"] = [](Core& c) { c.ret(0); };
+  F["NSTimeZone|name"] = [](Core& c) { c.ret(nsstring(c, "GMT")); };
+  F["NSFileManager|removeItemAtPath:error:"] = [](Core& c) {
+    std::string p = host_path(c, nsstring_read(c, c.oarg(0)));
+    c.ret(p.empty() ? 0 : (uint32_t)(remove(p.c_str()) == 0));
+  };
+  F["NSThread|isCancelled"] = [](Core& c) { c.ret(0); };
 
   // ---- NSData
   F["NSData|dataWithContentsOfFile:"] = [](Core& c) { c.ret(read_file_as_nsdata(c, nsstring_read(c, c.oarg(0)))); };

@@ -72,8 +72,10 @@ void Core::start_guest_function(uint32_t fn, uint32_t arg) {
 // One slice per thread per frame. A thread that returns ends; one that runs out
 // of its slice keeps its registers and continues next frame.
 bool Core::thread_tick() {
-  for (auto& th : threads) {
+  for (size_t ti = 0; ti < threads.size(); ti++) {
+    GuestThread& th = threads[ti];
     if (!th.ready || th.finished) continue;
+    thread_index = (uint32_t)ti;
     Cpu saved = cpu;
     const uint32_t saved_base = objc_arg_base, saved_dest = objc_stret_dest;
     for (int i = 0; i < 16; i++) cpu.r[i] = th.regs[i];
@@ -119,7 +121,11 @@ bool Core::run_frame() {
   std::vector<uint32_t> keep;
   // One frame is one 1/frame_hz step of emulated time. A timer fires only when
   // its own interval has passed, so every game keeps the speed it was made for.
-  emu_time += 1.0 / (frame_hz ? frame_hz : 60);
+  // ASTRAL_CLOCKSCALE makes the emulated clock run faster than the frames. It
+  // is a diagnostic: it shows whether a game that seems stuck is only waiting
+  // for its own clock.
+  static const double clock_scale = getenv("ASTRAL_CLOCKSCALE") ? atof(getenv("ASTRAL_CLOCKSCALE")) : 1.0;
+  emu_time += clock_scale / (frame_hz ? frame_hz : 60);
   // A thread that waits for the main thread must see that work in the same
   // frame, or it only ever spins: two passes at most, so a frame stays short.
   for (int pass = 0; pass < 2; pass++) {
@@ -368,9 +374,45 @@ void install_objc_hle_ui(Fwd& F) {
   };
   F["NSObject|performSelectorOnMainThread:withObject:waitUntilDone:modes:"] = F["NSObject|performSelectorOnMainThread:withObject:waitUntilDone:"];
   // The frame loop is the main thread; a guest thread we started is not.
-  F["NSThread|isMainThread"] = [](Core& c) { c.ret(c.thread_running ? 0 : 1); };
+  F["NSThread|isMainThread"] = [](Core& c) {
+    uint32_t v = c.thread_running ? 0 : 1;
+    if (getenv("ASTRAL_SELDBG")) {
+      static int n = 0;
+      if (++n <= 20) fprintf(stderr, "isMainThread self=%08x -> %u (thread=%d idx=%u)\n", c.cpu.r[0], v, (int)c.thread_running, c.thread_index);
+    }
+    c.ret(v);
+  };
   F["NSThread|isMultiThreaded"] = [](Core& c) { c.ret(1); };
-  F["NSThread|currentThread"] = [](Core& c) { c.ret(0); };
+  // The same thread must give the same object: the engine compares the two.
+  F["NSThread|currentThread"] = [](Core& c) {
+    if (getenv("ASTRAL_SELDBG")) {
+      static int n = 0;
+      if (++n <= 6) {
+        uint32_t pc = c.cpu.r[15] & ~1u, lr = c.cpu.r[14] & ~1u, fp = c.cpu.r[11];
+        fprintf(stderr, "currentThread pc=%08x lr=%08x self=%08x thread=%d %s\n", pc, lr, c.cpu.r[0], (int)c.thread_running, c.symbol_near(lr).c_str());
+        for (int i = 0; i < 6 && fp >= 0x1000 && fp < 0xfff00000u; i++) {
+          uint32_t nfp = c.mem.read32(fp), ret = c.mem.read32(fp + 4);
+          fprintf(stderr, "   frame %d ret=%08x %s\n", i, ret & ~1u, c.symbol_near(ret & ~1u).c_str());
+          if (nfp <= fp) break;
+          fp = nfp;
+        }
+      }
+    }
+    if (c.thread_running && c.thread_index < c.threads.size()) {
+      uint32_t& o = c.threads[c.thread_index].obj;
+      if (!o) o = c.objc_new_object("NSThread", 24);
+      c.ret(o);
+      return;
+    }
+    if (!c.ns_main_thread) c.ns_main_thread = c.objc_new_object("NSThread", 24);
+    c.ret(c.ns_main_thread);
+  };
+  F["NSThread|mainThread"] = [](Core& c) {
+    if (!c.ns_main_thread) c.ns_main_thread = c.objc_new_object("NSThread", 24);
+    c.ret(c.ns_main_thread);
+  };
+  F["NSThread|sleepForTimeInterval:"] = [](Core& c) { c.ret(0); };
+  F["NSThread|sleepUntilDate:"] = [](Core& c) { c.ret(0); };
   F["NSThread|sleepForTimeInterval:"] = [](Core& c) { c.ret(0); };   // the slice paces it
   F["NSThread|sleepUntilDate:"] = [](Core& c) { c.ret(0); };
   F["NSThread|isExecuting"] = [](Core& c) { c.ret(1); };

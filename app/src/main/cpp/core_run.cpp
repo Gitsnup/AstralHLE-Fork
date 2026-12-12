@@ -125,6 +125,11 @@ Stop Core::pump(uint64_t limit) {
     if (s == Stop::Trap) { if (!dispatch_trap()) return Stop::Trap; continue; }
     // ASTRAL_FAULTDBG=1 shows the registers at a fault: the register that holds
     // the small address names what the guest dereferenced as nil.
+    if (s == Stop::Fault && getenv("ASTRAL_FAULTDBG")) {
+      fprintf(stderr, "PCS");
+      for (int k = 0; k < 256; k++) fprintf(stderr, " %08x", cpu.ring[(cpu.ringpos + k) & 255] & ~1u);
+      fprintf(stderr, "\n");
+    }
     if (s == Stop::Fault && getenv("ASTRAL_FAULTDBG"))
       fprintf(stderr, "FAULT pc=0x%08x addr=0x%08x %s lr=0x%08x sp=0x%08x r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x r4=0x%08x r5=0x%08x r6=0x%08x r7=0x%08x last=%s caller=%s\n",
               cpu.r[15], mem.fault_addr, mem.fault_write ? "write" : "read", cpu.r[14], cpu.r[13],
@@ -198,6 +203,12 @@ std::string Core::run_report(const std::string& path, uint64_t max_insns) {
   log += "\nInstructions executed: " + std::to_string(cpu.icount) + ", HLE calls: " + std::to_string(hle_calls) + "\n";  log += "GL draws: " + std::to_string(gl_draws) + ", texImage2D: " + std::to_string(gl_teximgs) + "\n";
   log += "Frames composed: " + std::to_string(ui_frames) + "\n";
   log += std::string("Force run: ") + (force_run ? "on (unimplemented calls return nil)" : "off") + "\n";
+  if (getenv("ASTRAL_THREADDBG")) {
+    fprintf(stderr, "THREADS %zu\n", threads.size());
+    for (size_t i = 0; i < threads.size(); i++)
+      fprintf(stderr, "  th%zu ready=%d fin=%d pc=%08x lr=%08x sp=%08x r0=%08x\n", i, threads[i].ready, threads[i].finished,
+              threads[i].regs[15], threads[i].regs[14], threads[i].regs[13], threads[i].regs[0]);
+  }
   if (stop_reason.rfind("memory read fault", 0) == 0 && last_imp.size()) log += "fault inside import " + last_imp + "\n";
   if (!objc_trace.empty()) {
     log += "\nMessage trace (" + std::to_string(objc_trace.size()) + " dispatched, capped):\n";

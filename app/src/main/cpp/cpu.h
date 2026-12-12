@@ -21,8 +21,10 @@ struct Cpu {
   uint32_t last_insn = 0;
   uint32_t trap_index = 0;
   uint32_t swi_num = 0;
-  uint32_t ring[32] = {0};
+  uint32_t ring[256] = {0};   // the last 256 branch targets
   unsigned ringpos = 0;
+  uint32_t prev_pc = 0;
+  bool prev_thumb = false;
   const char* undef_note = "";
 
   Stop run(uint64_t max);

@@ -89,7 +89,11 @@ Stop Cpu::run(uint64_t max) {
           break;
         }
     }
-    ring[ringpos++ & 31] = pc | (thumb ? 1u : 0u);
+    // Keep the places where control did not fall through: a fault can then be
+    // read back as the way the run got there.
+    if (ringpos && pc != prev_pc + (prev_thumb ? 2u : 4u)) ring[ringpos++ & 255] = pc | (thumb ? 1u : 0u);
+    if (!ringpos) ring[ringpos++ & 255] = pc | (thumb ? 1u : 0u);
+    prev_pc = pc; prev_thumb = thumb;
     Stop st = thumb ? step_thumb() : step_arm();
     icount++;
     if (st != Stop::Running) return st;
@@ -212,6 +216,22 @@ Stop Cpu::step_arm() {
     if ((insn & 0x0FFF0FF0) == 0x06BF0F30) { uint32_t v = r[rm]; r[rd] = (v >> 24) | ((v >> 8) & 0xFF00) | ((v << 8) & 0xFF0000) | (v << 24); return Stop::Running; }
     if ((insn & 0x0FFF0FF0) == 0x06BF0FB0) { uint32_t v = r[rm]; r[rd] = ((v >> 8) & 0x00FF00FF) | ((v << 8) & 0xFF00FF00); return Stop::Running; }
     if ((insn & 0x0FFF0FF0) == 0x06FF0FB0) { uint32_t v = r[rm]; r[rd] = (uint32_t)(int32_t)(int16_t)(((v & 0xFF) << 8) | ((v >> 8) & 0xFF)); return Stop::Running; }
+    // Signed most-significant-word multiply: SMMUL (accumulator is PC),
+    // SMMLA and SMMLS. The result is the top half of the 64-bit product,
+    // rounded.
+    // The field order here is not the one the extend instructions use: the
+    // destination sits in bits 19-16 and the accumulator in bits 15-12.
+    uint32_t msm = insn & 0x0FF000F0;
+    if (msm == 0x07500000 || msm == 0x07500010 || msm == 0x075000C0 || msm == 0x075000D0) {
+      unsigned d = (insn >> 16) & 15, a = (insn >> 12) & 15;
+      unsigned m = insn & 15, s = (insn >> 8) & 15;
+      int64_t acc = (a == 15) ? 0 : ((int64_t)(int32_t)r[a] << 32);
+      int64_t prod = (int64_t)(int32_t)r[m] * (int64_t)(int32_t)r[s];
+      int64_t sum = ((insn & 0xC0) == 0xC0) ? acc - prod : acc + prod;
+      uint32_t res = (uint32_t)((sum + 0x80000000LL) >> 32);
+      if (d == 15) r[15] = res; else r[d] = res;
+      return Stop::Running;
+    }
     undef_note = "unsupported ARMv6 media instruction"; return Stop::Undefined;
   }
 

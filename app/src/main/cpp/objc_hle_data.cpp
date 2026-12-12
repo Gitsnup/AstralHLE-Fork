@@ -386,6 +386,55 @@ void install_objc_hle_data(Fwd& F) {
     c.ret(o);
   };
   F["NSMutableDictionary|dictionary"] = F["NSMutableDictionary|dictionaryWithCapacity:"];
+  // ---- sets. Games only use them as containers, so the array layout holds
+  // them and the set selectors work on that.
+  F["NSSet|set"] = F["NSMutableSet|set"] = [](Core& c) { c.ret(nsarray(c, {})); };
+  F["NSSet|setWithArray:"] = F["NSMutableSet|setWithArray:"] = [](Core& c) {
+    uint32_t a = c.oarg(0), n = a ? c.mem.read32(a + 4) : 0, d = a ? c.mem.read32(a + 8) : 0;
+    std::vector<uint32_t> v;
+    for (uint32_t i = 0; i < n && d; i++) v.push_back(c.mem.read32(d + i * 4));
+    c.ret(nsarray(c, v));
+  };
+  F["NSSet|setWithObjects:"] = F["NSArray|arrayWithObjects:"];
+  F["NSSet|addObject:"] = F["NSMutableArray|addObject:"];
+  F["NSSet|count"] = F["NSArray|count"];
+  F["NSMutableArray|count"] = F["NSArray|count"];
+  F["NSMutableDictionary|objectForKey:"] = F["NSDictionary|objectForKey:"];
+  F["NSMutableDictionary|count"] = F["NSDictionary|count"];
+  F["NSArray|array"] = F["NSMutableArray|array"];
+  F["NSDictionary|dictionaryWithObjects:forKeys:"] = [](Core& c) {
+    // Two nil-terminated lists: values first, then their keys.
+    uint32_t vals[64], keys[64];
+    int nv = 0, nk = 0;
+    for (int i = 0; i < 64; i++) { uint32_t v = c.oarg(i); if (!v) break; vals[nv++] = v; }
+    for (int i = 0; i < 64; i++) { uint32_t k = c.oarg(nv + i); if (!k) break; keys[nk++] = k; }
+    uint32_t o = c.objc_new_object("NSDictionary", 8);
+    auto& d = c.objc_dicts[o];
+    d.clear();
+    for (int i = 0; i < nv && i < nk; i++) d.push_back({ keys[i], vals[i] });
+    c.ret(o);
+  };
+  F["NSSet|allObjects"] = F["NSSet|array"] = [](Core& c) { c.ret(c.cpu.r[0]); };
+  F["NSSet|anyObject"] = F["NSArray|lastObject"];
+  F["NSSet|removeObject:"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0], n = c.mem.read32(self + 4), d = c.mem.read32(self + 8), want = c.oarg(0);
+    uint32_t k = 0;
+    for (uint32_t i = 0; i < n; i++) {
+      uint32_t v = c.mem.read32(d + i * 4);
+      if (v != want) c.mem.write32(d + k++ * 4, v);
+    }
+    c.mem.write32(self + 4, k);
+    c.ret(0);
+  };
+  F["NSSet|removeAllObjects"] = F["NSMutableArray|removeAllObjects"];
+  F["NSSet|member:"] = F["NSSet|containsObject:"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0], n = c.mem.read32(self + 4), d = c.mem.read32(self + 8), want = c.oarg(0);
+    for (uint32_t i = 0; i < n; i++) if (c.mem.read32(d + i * 4) == want) { c.ret(want); return; }
+    c.ret(0);
+  };
+  // StoreKit: no purchases are possible here, so the queue is an empty stand-in.
+  F["SKPaymentQueue|defaultQueue"] = [](Core& c) { c.ret(c.objc_new_object("SKPaymentQueue", 8)); };
+  F["SKPaymentQueue|addTransactionObserver:"] = [](Core& c) { c.ret(0); };
   F["NSDate|date"] = [](Core& c) { c.ret(c.objc_new_object("NSDate", 16)); };
   F["NSDate|timeIntervalSince1970"] = [](Core& c) { c.ret((uint32_t)c.emu_time); };
   F["NSURL|URLWithString:"] = [](Core& c) {
@@ -472,6 +521,9 @@ void install_objc_hle_data(Fwd& F) {
   F["UIDevice|systemVersion"] = [](Core& c) { c.ret(nsstring(c, "2.2.1")); };
   F["UIDevice|model"] = [](Core& c) { c.ret(nsstring(c, "iPhone")); };
   F["UIDevice|name"] = [](Core& c) { c.ret(nsstring(c, "iPhone")); };
+  // A game keys its settings and save files on this string. One fixed value
+  // keeps a save readable on the next run.
+  F["UIDevice|uniqueIdentifier"] = [](Core& c) { c.ret(nsstring(c, "ASTRALHLE-0000-0000-0000-000000000001")); };
   F["UIDevice|orientation"] = [](Core& c) { c.ret(0); };
   for (const char* n : {"UIDevice|beginGeneratingDeviceOrientationNotifications", "UIDevice|endGeneratingDeviceOrientationNotifications",
                         "UIDevice|enableDeviceOrientationNotifications", "UIDevice|setOrientation:"})

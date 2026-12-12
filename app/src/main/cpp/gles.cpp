@@ -727,7 +727,11 @@ void install_gl_hle(Core& c) {
     if (count > 0 && count < 65536) {
       std::vector<Vtx> vs;
       if (gather_vertices(g, c, first, count, vs)) draw_mode(g, mode, vs);
-      if (gl_dbg()) fprintf(stderr, "GL draw mode=%d count=%d verts=%zu tex2d=%d ntex=%zu cur=%u\n", mode, count, vs.size(), (int)g.tex2d, g.texs.size(), g.cur_tex);
+      if (gl_dbg()) {
+        fprintf(stderr, "GL draw mode=%d count=%d verts=%zu tex2d=%d ntex=%zu cur=%u\n", mode, count, vs.size(), (int)g.tex2d, g.texs.size(), g.cur_tex);
+        for (size_t i = 0; i < vs.size() && i < 6; i++)
+          fprintf(stderr, "   v%zu xy=%.2f,%.2f uv=%.4f,%.4f rgba=%.2f,%.2f,%.2f,%.2f\n", i, vs[i].x, vs[i].y, vs[i].u, vs[i].v, vs[i].r, vs[i].g, vs[i].b, vs[i].a);
+      }
       g.draw_calls++;
     }
     c.ret(0);

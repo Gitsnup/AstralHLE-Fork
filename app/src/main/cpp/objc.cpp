@@ -239,6 +239,16 @@ bool Core::objc_responds_to(const std::string& cls, const std::string& sel) {
 }
 
 int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
+  // ASTRAL_SELDBG2=1 shows the messages a guest thread sends, which is how a
+  // thread that waits in a loop tells what it waits for.
+  {
+    static const bool sel2 = getenv("ASTRAL_SELDBG2") != nullptr;
+    static const char* sel2_who = getenv("ASTRAL_SELDBG2") ? strchr(getenv("ASTRAL_SELDBG2"), 'm') : nullptr;
+    static int sel2_n = 0;
+    static int sel2_start = sel2_who && strchr(sel2_who, '@') ? atoi(strchr(sel2_who, '@') + 1) : 5;
+    const bool want = sel2_who ? (!thread_running && frames_run >= (uint32_t)sel2_start && frames_run <= (uint32_t)sel2_start + 2) : thread_running;
+    if (sel2 && want && sel2_n < 400) { sel2_n++; fprintf(stderr, "SEL2 %s self=%08x\n", mem.cstring(sel_ptr, 80).c_str(), self); }
+  }
   // A game sometimes hands objc_msgSend a pointer to the object instead of the
   // object (a C++ reference to an id, or a struct that starts with the object).
   // Follow that pointer while it leads to a class we know.
