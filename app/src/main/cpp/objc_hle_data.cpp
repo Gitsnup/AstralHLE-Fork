@@ -506,8 +506,10 @@ void install_objc_hle_data(Fwd& F) {
     }
   };
   F["UITouch|tapCount"] = [](Core& c) { c.ret(c.touch_tap_count); };
-  F["UITouch|view"] = [](Core& c) { c.ret(c.ui_delegate); };
-  F["UITouch|timestamp"] = [](Core& c) { c.ret(0); };
+  F["UITouch|view"] = [](Core& c) { c.ret(c.touch_view ? c.touch_view : c.ui_delegate); };
+  // UIKit measures the timestamp in seconds since boot. The emulated clock has
+  // the same meaning, so a game that times a press per touch sees it move.
+  F["UITouch|timestamp"] = [](Core& c) { c.ret(c.float_to_bits((float)c.emu_time)); };
   F["UITouch|phase"] = [](Core& c) { c.ret((uint32_t)c.touch_phase); };
   F["UIView|convertPoint:toView:"] = [](Core& c) {
     c.cpu.r[0] = c.cpu.r[2];

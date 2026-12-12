@@ -136,6 +136,11 @@ class Core {
   bool touch_moved = false;                  // the finger moved since the last frame
   bool touch_up_pending = false;             // the press ends on the next frame
   int touch_phase = 0;                       // UITouch phase of the current event (1 began, 2 moved, 3 ended)
+  // One UITouch object lives for the whole press. UIKit hands the same object
+  // to the began, moved and ended callbacks, and a game that matches them by
+  // identity needs that.
+  uint32_t touch_obj = 0;
+  uint32_t touch_view = 0;                   // the view the touch was sent to (-[UITouch view])
   uint32_t audio_flag_delay = 15;             // frames to wait after AudioQueueStart before signaling
   // A message resolves once, then the (class, selector) pair is cached, like the
   // method cache a real Objective-C runtime keeps. A cached message is one hash

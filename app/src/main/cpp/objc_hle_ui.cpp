@@ -215,6 +215,17 @@ bool Core::run_frame() {
   std::string vcls;
   if (!evs.empty()) {
     std::vector<uint32_t> cands;
+    // The view under the finger takes the touch first, as UIKit does. A game's
+    // own GL view gets its touches this way whatever its class is called.
+    if (ui_window) {
+      uint32_t hit = view_hit_test(ui_window, evs[0].x, evs[0].y);
+      for (int hop = 0; hop < 8 && hit; hop++) {
+        cands.push_back(hit);
+        auto sup = view_superview.find(hit);
+        if (sup == view_superview.end()) break;
+        hit = sup->second;
+      }
+    }
     for (auto& kv : objc_obj_class)
       if (kv.second == "EAGLView") cands.push_back(kv.first);   // the GL view handles touches itself
     cands.push_back(last_view_controller);
@@ -234,16 +245,31 @@ bool Core::run_frame() {
       if (e.phase == 0) { touch_prev_x = e.x; touch_prev_y = e.y; touch_tap_count = 1; }
       touch_x = e.x; touch_y = e.y;
       touch_phase = e.phase == 0 ? 1 : e.phase == 1 ? 2 : 3;   // UITouchPhaseBegan/Moved/Ended
-      uint32_t tx = objc_new_object("UITouch", 12);
+      // The same UITouch object for the whole press: UIKit hands the began,
+      // moved and ended callbacks the same one, and a game that keeps it in a
+      // table to find the release needs that to be true here too.
+      if (e.phase == 0 || !touch_obj) touch_obj = objc_new_object("UITouch", 12);
+      uint32_t tx = touch_obj;
       mem.write32(tx + 4, float_to_bits(e.x));
       mem.write32(tx + 8, float_to_bits(e.y));
+      touch_view = vc;
+      // The set of touches, in the same shape as our arrays (count then a
+      // pointer to the objects), because a game walks it with fast
+      // enumeration: [touches countByEnumeratingWithState:objects:count:].
       uint32_t ts = objc_new_object("NSSet", 8);
-      mem.write32(ts + 4, tx);
+      uint32_t slot = guest_alloc(4);
+      mem.write32(slot, tx);
+      mem.write32(ts + 4, 1);
+      mem.write32(ts + 8, slot);
       touch_ui_obj = tx; touch_set_obj = ts;
       uint32_t ev = objc_new_object("UIEvent", 8);   // the game reads [event allTouches]
       const char* sel = e.phase == 0 ? "touchesBegan:withEvent:"
                       : e.phase == 1 ? "touchesMoved:withEvent:" : "touchesEnded:withEvent:";
-      if (objc_responds_to(vcls, sel)) objc_call(vc, sel, { ts, ev });
+      bool takes = objc_responds_to(vcls, sel);
+      if (takes) objc_call(vc, sel, { ts, ev });
+      if (getenv("ASTRAL_TOUCHDBG"))
+        note("\n[dbg] touch " + std::string(sel) + " at " + std::to_string((int)e.x) + "," + std::to_string((int)e.y) +
+             " to " + vcls + (takes ? " (sent)" : " (no method)"));
       if (exited) break;
     }
     note("\n[dbg] touch events at frame " + std::to_string(frames_run) + " to " + vcls);

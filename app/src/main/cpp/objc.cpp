@@ -116,6 +116,14 @@ void Core::load_objc_classes() {
       }
     }
   }
+  // ASTRAL_OBJCDBG=1 lists the methods the game itself defines, with their
+  // addresses, so a handler can be read in the disassembly.
+  if (getenv("ASTRAL_OBJCDBG")) {
+    for (auto& kv : objc_classes) {
+      fprintf(stderr, "CLSMETHODS %s addr=%08x size=%u\n", kv.first.c_str(), kv.second.addr, kv.second.instance_size);
+      for (auto& m : kv.second.guest_methods) fprintf(stderr, "   -%s @%08x\n", m.first.c_str(), m.second);
+    }
+  }
 }
 
 // --------------------------------------------------------------------------
