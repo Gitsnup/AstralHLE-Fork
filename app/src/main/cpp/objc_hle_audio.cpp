@@ -13,6 +13,7 @@
 namespace astral {
 
 void install_objc_hle_audio(Fwd& F) {
+  F["_alSource3f"] = [](Core& c) { c.ret(0); };
   // ---- OpenGLES 1.1: recorded, not rendered (rendering passes through on the device)
 
   // ---- OpenAL: stubbed success, no audio yet

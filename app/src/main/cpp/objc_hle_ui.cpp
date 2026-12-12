@@ -14,6 +14,94 @@ namespace astral {
 
 static std::string g_watch_buf;   // separate buffer for the state-write watch (never point it at Core::log)
 
+// ---- guest threads -------------------------------------------------------
+// A game often starts its engine on a second thread and draws there, while the
+// main thread only handles UIKit. We give that thread its own guest stack and
+// run a slice of it on every frame, which is how a real run loop gives every
+// thread a turn.
+void Core::start_guest_thread(uint32_t receiver, uint32_t sel, uint32_t arg) {
+  if (!receiver || !sel) return;
+  const uint32_t kStack = 512u * 1024u;
+  GuestThread th;
+  th.stack = guest_alloc(kStack);
+  if (!th.stack) { log += "\n[dbg] thread stack allocation failed"; return; }
+  Cpu saved = cpu;
+  const uint32_t saved_base = objc_arg_base, saved_dest = objc_stret_dest;
+  for (int i = 0; i < 16; i++) cpu.r[i] = 0;
+  objc_arg_base = 2;
+  objc_stret_dest = 0;
+  cpu.r[0] = receiver;
+  cpu.r[1] = sel;
+  cpu.r[2] = arg;
+  cpu.r[13] = th.stack + kStack - 64;
+  cpu.r[14] = RET_SENTINEL;
+  cpu.thumb = false;
+  int r = objc_send(receiver, sel);
+  stop_after_hle = false;
+  stop_reason.clear();
+  if (r == 2) {
+    for (int i = 0; i < 16; i++) th.regs[i] = cpu.r[i];
+    th.thumb = cpu.thumb;
+    th.ready = true;
+    threads.push_back(th);
+    char tb[80]; snprintf(tb, sizeof tb, "\n[dbg] started guest thread at 0x%08x", th.regs[15]); log += tb;
+  }
+  objc_arg_base = saved_base;
+  objc_stret_dest = saved_dest;
+  cpu = saved;
+}
+
+void Core::start_guest_function(uint32_t fn, uint32_t arg) {
+  if (!fn) return;
+  const uint32_t kStack = 512u * 1024u;
+  GuestThread th;
+  th.stack = guest_alloc(kStack);
+  if (!th.stack) return;
+  for (int i = 0; i < 16; i++) th.regs[i] = 0;
+  th.regs[0] = arg;
+  th.regs[13] = th.stack + kStack - 64;
+  th.regs[14] = RET_SENTINEL;
+  th.regs[15] = fn & ~1u;
+  th.thumb = (fn & 1) != 0;
+  th.ready = true;
+  threads.push_back(th);
+  char tb[80]; snprintf(tb, sizeof tb, "\n[dbg] started guest function thread at 0x%08x", fn & ~1u); log += tb;
+}
+
+// One slice per thread per frame. A thread that returns ends; one that runs out
+// of its slice keeps its registers and continues next frame.
+bool Core::thread_tick() {
+  for (auto& th : threads) {
+    if (!th.ready || th.finished) continue;
+    Cpu saved = cpu;
+    const uint32_t saved_base = objc_arg_base, saved_dest = objc_stret_dest;
+    for (int i = 0; i < 16; i++) cpu.r[i] = th.regs[i];
+    cpu.thumb = th.thumb;
+    objc_arg_base = 2;
+    objc_stret_dest = 0;
+    thread_running = true;
+    thread_end = false;
+    const uint64_t slice_start = cpu.icount;
+    Stop s = pump(cpu.icount + thread_slice);   // an absolute count: a slice, not the nest
+    const uint64_t ran = cpu.icount - slice_start;
+    thread_running = false;
+    for (int i = 0; i < 16; i++) th.regs[i] = cpu.r[i];
+    th.thumb = cpu.thumb;
+    if (s == Stop::Returned || thread_end) { th.finished = true; th.ready = false; }
+    thread_end = false;
+    thread_yield = false;
+    (void)s;
+    stop_after_hle = false;
+    if (s != Stop::Returned) stop_reason.clear();
+    objc_arg_base = saved_base;
+    objc_stret_dest = saved_dest;
+    cpu = saved;
+    cpu.icount = saved.icount + ran;         // the thread's work counts for the run too
+    if (exited) return false;
+  }
+  return true;
+}
+
 // One event-loop frame: fire the scheduled timers, then deliver touches and
 // sample the watched outlets. The same body runs in the report (a fixed number
 // of frames) and in a live session (one frame per call from the app).
@@ -27,6 +115,16 @@ bool Core::run_frame() {
   // One frame is one 1/frame_hz step of emulated time. A timer fires only when
   // its own interval has passed, so every game keeps the speed it was made for.
   emu_time += 1.0 / (frame_hz ? frame_hz : 60);
+  if (!thread_tick()) return false;
+  // Work that a thread handed to the main thread runs here, once per frame.
+  if (!main_queue.empty()) {
+    std::vector<MainCall> q;
+    q.swap(main_queue);
+    for (auto& mc : q) {
+      objc_call(mc.target, mem.cstring(mc.sel, 120), { mc.arg });
+      if (exited) break;
+    }
+  }
   for (uint32_t t : timers) {
     uint32_t target = mem.read32(t + 8);
     std::string sel = mem.cstring(mem.read32(t + 12), 120);
@@ -199,7 +297,8 @@ void install_objc_hle_ui(Fwd& F) {
     if (c.state_addr) c.log += "\n[dbg] post-launch state=" + std::to_string(c.mem.read32(c.state_addr)) + " flag=" + std::to_string(c.mem.read32(c.sound_flag_addr));
     if (c.state_addr) { g_watch_addr = c.state_watch ? c.state_watch : c.state_addr; g_watch_log = &g_watch_buf; g_watch_buf.clear(); }
     c.log += std::string("\n[dbg] watch armed=") + (g_watch_addr ? "yes" : "no");   // arm the watch before the first frame    // ---- run loop: fire scheduled NSTimers (the game loop) frame by frame.
-    if (c.ns_timers.empty()) {
+    // A game can also drive itself from a thread it started, with no timer.
+    if (c.ns_timers.empty() && c.threads.empty()) {
       c.stop_after_hle = true;
       c.stop_reason = "Reached the UIApplication event loop (no timers scheduled)";
       return;
@@ -214,6 +313,39 @@ void install_objc_hle_ui(Fwd& F) {
     c.stop_after_hle = true;
     c.stop_reason = "Event loop ran " + std::to_string(c.frames_run) + " frame(s) of scheduled timers";
   };
+  // ---- NSThread: the engine thread runs on our frame loop
+  F["NSThread|alloc"] = [](Core& c) { c.ret(c.objc_new_object("NSThread", 24)); };
+  F["NSThread|init"] = [](Core& c) { c.ret(c.cpu.r[0]); };
+  F["NSThread|initWithTarget:selector:object:"] = [](Core& c) {
+    uint32_t o = c.cpu.r[0];
+    c.mem.write32(o + 8, c.oarg(0));    // target
+    c.mem.write32(o + 12, c.oarg(1));   // selector
+    c.mem.write32(o + 16, c.oarg(2));   // argument
+    c.ret(o);
+  };
+  F["NSThread|start"] = [](Core& c) {
+    uint32_t o = c.cpu.r[0];
+    c.start_guest_thread(c.mem.read32(o + 8), c.mem.read32(o + 12), c.mem.read32(o + 16));
+    c.ret(0);
+  };
+  F["NSThread|detachNewThreadSelector:toTarget:withObject:"] = [](Core& c) {
+    c.start_guest_thread(c.oarg(1), c.oarg(0), c.oarg(2));
+    c.ret(0);
+  };
+  F["NSObject|performSelectorOnMainThread:withObject:waitUntilDone:"] = [](Core& c) {
+    c.main_queue.push_back({ c.cpu.r[0], c.oarg(0), c.oarg(1) });
+    c.ret(0);
+  };
+  F["NSObject|performSelectorOnMainThread:withObject:waitUntilDone:modes:"] = F["NSObject|performSelectorOnMainThread:withObject:waitUntilDone:"];
+  F["NSThread|isMainThread"] = [](Core& c) { c.ret(0); };
+  F["NSThread|isMultiThreaded"] = [](Core& c) { c.ret(1); };
+  F["NSThread|currentThread"] = [](Core& c) { c.ret(0); };
+  F["NSThread|sleepForTimeInterval:"] = [](Core& c) { c.ret(0); };   // the slice paces it
+  F["NSThread|sleepUntilDate:"] = [](Core& c) { c.ret(0); };
+  F["NSThread|isExecuting"] = [](Core& c) { c.ret(1); };
+  F["NSThread|isFinished"] = [](Core& c) { c.ret(0); };
+  F["NSThread|setName:"] = [](Core& c) { c.ret(0); };
+  F["NSThread|name"] = [](Core& c) { c.ret(0); };
   F["UIApplication|sharedApplication"] = [](Core& c) {
     if (!c.ui_app) c.ui_app = c.objc_new_object("UIApplication");
     c.ret(c.ui_app);
@@ -265,7 +397,13 @@ void install_objc_hle_ui(Fwd& F) {
     if (c.gl_ctx) c.gl_ctx->resize_fb(c.ui_fb_w, c.ui_fb_h);
     c.ret(1);
   };
-  F["EAGLContext|presentRenderbuffer:"] = [](Core& c) { c.ret(1); };
+  // One presented frame is one emulated frame: an engine thread that draws
+  // here gives the frame back to us, so it runs at the pace of the game, not
+  // as fast as the host can go.
+  F["EAGLContext|presentRenderbuffer:"] = [](Core& c) {
+    if (c.thread_running) { c.thread_yield = true; c.stop_after_hle = true; }
+    c.ret(1);
+  };
 
   // ---- NSNumber
   F["NSNumber|numberWithBool:"] = [](Core& c) { uint32_t o = c.objc_new_object("NSNumber", 8); c.mem.write32(o + 4, c.oarg(0) ? 1 : 0); c.ret(o); };

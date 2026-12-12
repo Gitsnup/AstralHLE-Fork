@@ -79,7 +79,14 @@ static uint32_t eh_landing_pad(Core& c, uint32_t lsda, uint32_t site, uint32_t t
     if (!match && tt_base) {
       uint32_t slot = tt_base + (index - 1) * 4, q = slot;
       uint32_t ti = eh_value(c, tt_enc & 0x0f, q, slot);
-      match = !type || ti == type;
+      if (!type || ti == type) match = true;
+      else if (ti && type) {
+        // The same class thrown from another file has a different typeinfo
+        // pointer but the same name, so compare names too.
+        std::string a = c.mem.cstring(c.mem.read32(ti + 4), 200);
+        std::string b = c.mem.cstring(c.mem.read32(type + 4), 200);
+        match = !a.empty() && a == b;
+      }
     }
     if (match) { selector = index; return pad; }
     if (!(filter & 1)) break;
@@ -110,13 +117,29 @@ static std::map<uint32_t, FILE*> g_files;
 
 void install_objc_hle_runtime(Fwd& F) {
   // ---- pthread / mach threads: single-threaded for now
-  F["_pthread_create"] = [](Core& c) { c.ret(0); };   // thread not started (no scheduler yet)
+  // Run the start routine as a guest thread on our frame loop.
+  F["_pthread_create"] = [](Core& c) {
+    uint32_t out = c.arg(0), fn = c.arg(2), arg = c.arg(3);
+    if (out) c.mem.write32(out, 0x1000 + (uint32_t)c.threads.size());
+    c.start_guest_function(fn, arg);
+    c.ret(0);
+  };
   F["_pthread_self"] = [](Core& c) { c.ret(0x1000); };
   F["_pthread_mach_thread_np"] = [](Core& c) { c.ret(0x1000); };
   F["_pthread_cancel"] = [](Core& c) { c.ret(0); };
   F["_pthread_join"] = [](Core& c) { c.ret(0); };
+  F["_pthread_getschedparam"] = [](Core& c) {
+    if (c.arg(1)) c.mem.write32(c.arg(1), 0);      // policy
+    if (c.arg(2)) { c.mem.write32(c.arg(2), 31); c.mem.write32(c.arg(2) + 4, 0); }
+    c.ret(0);
+  };
+  F["_pthread_setschedparam"] = [](Core& c) { c.ret(0); };
   F["_pthread_detach"] = [](Core& c) { c.ret(0); };
-  F["_pthread_exit"] = [](Core& c) { c.request_exit(0, "pthread_exit"); };
+  // Ending a thread must not end the program: just close that thread's slice.
+  F["_pthread_exit"] = [](Core& c) {
+    if (c.thread_running) { c.thread_end = true; c.stop_after_hle = true; return; }
+    c.request_exit(0, "pthread_exit");
+  };
   F["_thread_info"] = [](Core& c) { c.ret(-1); };
   F["_thread_policy_set"] = [](Core& c) { c.ret(0); };
 

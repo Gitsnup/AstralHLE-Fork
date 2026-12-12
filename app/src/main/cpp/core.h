@@ -54,6 +54,25 @@ class Core {
   std::string anim_stop_sel;
   uint32_t ns_notif_center = 0, ns_bundle_main = 0, ns_file_mgr = 0;
   uint32_t ns_device = 0, ns_accelerometer = 0;
+  // A thread the game started (NSThread or pthread_create). It gets its own
+  // stack and one slice of emulated time per frame, so its own loop shares our
+  // frame loop instead of blocking it.
+  struct GuestThread {
+    uint32_t regs[16] = {};
+    bool thumb = false, ready = false, finished = false;
+    uint32_t stack = 0;                    // base of the stack we gave it
+  };
+  std::vector<GuestThread> threads;
+  uint32_t thread_slice = 300000;          // instructions a thread may run per frame
+  bool thread_running = false;             // we are inside a guest thread's slice
+  bool thread_end = false;                 // that thread asked to end
+  bool thread_yield = false;               // that thread presented a frame; resume next frame
+  // Calls a thread posted to the main thread; they run at the top of a frame.
+  struct MainCall { uint32_t target, sel, arg; };
+  std::vector<MainCall> main_queue;
+  void start_guest_thread(uint32_t receiver, uint32_t sel, uint32_t arg);
+  void start_guest_function(uint32_t fn, uint32_t arg);
+  bool thread_tick();                      // one slice of every ready thread
   std::vector<uint32_t> ns_timers;           // scheduled NSTimer objects
   // Each timer fires at its own interval, like a real run loop. Without this a
   // game with a 1/30 s timer ran at twice its speed under a 60 Hz frame loop.

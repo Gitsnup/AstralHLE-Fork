@@ -675,6 +675,7 @@ void install_gl_hle(Core& c) {
     }
     c.ret(0);
   };
+  F["_glTexSubImage2D"] = [](Core& c) { c.ret(0); };   // the whole texture already carries the picture
   F["_glGetError"] = [](Core& c) { c.ret(0); };
   F["_glCheckFramebufferStatusOES"] = [](Core& c) { c.ret(0x8CD5); };   // GL_FRAMEBUFFER_COMPLETE_OES
   F["_glGetString"] = [&](Core& c) {
@@ -686,6 +687,13 @@ void install_gl_hle(Core& c) {
     switch (c.arg(0)) {
       case 0x0DFA: c.mem.write32(c.arg(1), (int32_t)g.viewport[2]); break;   // GL_VIEWPORT w
       case 0x0D55: c.mem.write32(c.arg(1), 1); break;                        // GL_MAX_TEXTURE_UNITS
+      case 0x0D33: c.mem.write32(c.arg(1), 2048); break;                     // GL_MAX_TEXTURE_SIZE
+      case 0x84E8: c.mem.write32(c.arg(1), 2048); break;                     // GL_MAX_RENDERBUFFER_SIZE_OES
+      case 0x84E2: c.mem.write32(c.arg(1), 8); break;                        // GL_MAX_TEXTURE_UNITS
+      case 0x0D3A: c.mem.write32(c.arg(1), 2048); c.mem.write32(c.arg(1) + 4, 2048); break;  // GL_MAX_VIEWPORT_DIMS
+      case 0x0BA2:                                                            // GL_VIEWPORT
+        for (int i = 0; i < 4; i++) c.mem.write32(c.arg(1) + i * 4, (int32_t)g.viewport[i]);
+        break;
       default: c.mem.write32(c.arg(1), 0);
     }
     c.ret(0);
