@@ -7,12 +7,17 @@
 #include "core.h"
 #include "gles.h"
 #include "stb_image_write.h"
+#define STB_TRUETYPE_IMPLEMENTATION
+#include "stb_truetype.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <fstream>
 #include <functional>
+#include <iterator>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace astral {
@@ -102,8 +107,106 @@ std::string str_of(Core& c, uint32_t obj) {
   uint32_t p = (p4 < 0x1000 && p8 >= 0x1000) ? p8 : p4;
   return p ? c.mem.cstring(p, 4096) : std::string();
 }
+// ---- a real font for UIKit text
+// UIKit text looks like the system font, so the shapes come from a TrueType
+// file: the device font when there is one, or the file named by ASTRAL_FONT.
+// Without a file the small block font above still draws something.
+struct Glyph { int w = 0, h = 0, xoff = 0, yoff = 0, adv = 0; std::vector<uint8_t> px; };
+struct FontFace { std::vector<uint8_t> data; stbtt_fontinfo info{}; bool ok = false; };
+
+FontFace g_face;
+std::unordered_map<uint32_t, Glyph> g_glyphs;
+
+void load_face() {
+  static bool tried = false;
+  if (tried) return;
+  tried = true;
+  std::vector<std::string> paths;
+  if (const char* p = getenv("ASTRAL_FONT")) if (*p) paths.push_back(p);
+  for (const char* p : {"/system/fonts/Roboto-Regular.ttf", "/system/fonts/RobotoCondensed-Regular.ttf",
+                        "/system/fonts/DroidSans.ttf", "/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf",
+                        "/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf"})
+    paths.push_back(p);
+  for (auto& p : paths) {
+    std::ifstream f(p, std::ios::binary);
+    if (!f) continue;
+    g_face.data.assign(std::istreambuf_iterator<char>(f), std::istreambuf_iterator<char>());
+    if (g_face.data.size() < 1000) { g_face.data.clear(); continue; }
+    int off = stbtt_GetFontOffsetForIndex(g_face.data.data(), 0);
+    if (off < 0 || !stbtt_InitFont(&g_face.info, g_face.data.data(), off)) { g_face.data.clear(); continue; }
+    g_face.ok = true;
+    if (getenv("ASTRAL_TRACE")) fprintf(stderr, "[font] %s\n", p.c_str());
+    return;
+  }
+}
+
+float face_scale(int px) { return stbtt_ScaleForPixelHeight(&g_face.info, (float)px); }
+
+// Glyph bitmaps are made once per pixel size and kept: a label redraws 60 times
+// a second and must not rasterise the same letter again.
+const Glyph* glyph_at(int px, unsigned cp) {
+  uint32_t key = ((uint32_t)px << 21) ^ cp;
+  auto it = g_glyphs.find(key);
+  if (it == g_glyphs.end()) {
+    Glyph g;
+    float sc = face_scale(px);
+    int adv = 0, lsb = 0;
+    stbtt_GetCodepointHMetrics(&g_face.info, (int)cp, &adv, &lsb);
+    unsigned char* bmp = stbtt_GetCodepointBitmap(&g_face.info, 0, sc, (int)cp, &g.w, &g.h, &g.xoff, &g.yoff);
+    if (bmp && g.w > 0 && g.h > 0) g.px.assign(bmp, bmp + (size_t)g.w * g.h);
+    if (bmp) stbtt_FreeBitmap(bmp, nullptr);
+    g.adv = (int)(adv * sc + 0.5f);
+    if (g.adv < 1) g.adv = px / 3;
+    it = g_glyphs.emplace(key, std::move(g)).first;
+  }
+  return it->second.w > 0 ? &it->second : nullptr;
+}
+
+float text_width(int px, const std::string& s) {
+  float wsum = 0;
+  for (unsigned char ch : s) {
+    const Glyph* g = glyph_at(px, ch);
+    if (g) { wsum += (float)g->adv; continue; }
+    // An empty glyph is still a step, so words keep their spacing.
+    auto it = g_glyphs.find(((uint32_t)px << 21) ^ ch);
+    wsum += it != g_glyphs.end() ? (float)it->second.adv : (float)px / 3;
+  }
+  return wsum;
+}
+
+bool draw_face_text(Core& c, const std::string& s, float x, float y, float w, float h,
+                    uint8_t r, uint8_t g, uint8_t b, uint8_t a, float font_size, bool center) {
+  load_face();
+  if (!g_face.ok) return false;
+  int px = (int)font_size;
+  if (px < 8) px = 8;
+  if (px > 96) px = 96;
+  float sc = face_scale(px);
+  int ascent = 0, descent = 0, gap = 0;
+  stbtt_GetFontVMetrics(&g_face.info, &ascent, &descent, &gap);
+  float asc = ascent * sc, desc = -descent * sc;
+  float base = y + (h + asc - desc) / 2.0f;
+  float tx = x + 1;
+  if (center) tx = x + (w - text_width(px, s)) / 2.0f;
+  for (unsigned char ch : s) {
+    const Glyph* gl = glyph_at(px, ch);
+    if (gl) {
+      for (int row = 0; row < gl->h; row++)
+        for (int col = 0; col < gl->w; col++) {
+          uint8_t cov = gl->px[(size_t)row * gl->w + col];
+          if (!cov) continue;
+          blend(c, (int)(tx + gl->xoff + col), (int)(base + gl->yoff + row), r, g, b, (uint8_t)(cov * a / 255));
+        }
+    }
+    auto it = g_glyphs.find(((uint32_t)px << 21) ^ ch);
+    tx += it != g_glyphs.end() ? (float)it->second.adv : (float)px / 3;
+  }
+  return true;
+}
+
 void draw_text(Core& c, const std::string& s, float x, float y, float w, float h,
-               uint8_t r, uint8_t g, uint8_t b, uint8_t a, float font_size) {
+               uint8_t r, uint8_t g, uint8_t b, uint8_t a, float font_size, bool center) {
+  if (draw_face_text(c, s, x, y, w, h, r, g, b, a, font_size, center)) return;
   int scale = (int)(font_size / 6.0f); if (scale < 1) scale = 1;
   float tx = x + 1, ty = y + (h - 5 * scale) / 2;
   for (char ch : s) {
@@ -143,7 +246,7 @@ void draw_view(Core& c, uint32_t v, float ox, float oy) {
     uint32_t txt = c.mem.read32(v + 28), col = c.mem.read32(v + 32), fnt = c.mem.read32(v + 36);
     uint8_t cr, cg, cb, ca; color_of(c, col, cr, cg, cb, ca);
     float fs = fnt ? fbits(c.mem.read32(fnt + 4)) : 17.0f;
-    draw_text(c, str_of(c, txt), x, y, w, h, cr, cg, cb, ca, fs);
+    draw_text(c, str_of(c, txt), x, y, w, h, cr, cg, cb, ca, fs, false);
   } else if (cls == "UIButton") {
     // A rounded rect button: a light face, a gray edge and the title in the
     // middle. The corners are cut by two pixels to give the rounded look.
@@ -156,7 +259,7 @@ void draw_view(Core& c, uint32_t v, float ox, float oy) {
     fill_rect(c, x + w - 1, y + 2, 1, h - 4, edge, edge, edge, 255);
     uint32_t title = c.mem.read32(v + 40);
     if (getenv("ASTRAL_FBDBG")) fprintf(stderr, "btn %08x at %.0f,%.0f %.0fx%.0f title=%08x\n", v, x, y, w, h, title);
-    if (title) draw_text(c, str_of(c, title), x, y, w, h, 40, 60, 120, 255, 16.0f);
+    if (title) draw_text(c, str_of(c, title), x, y, w, h, 40, 60, 120, 255, 16.0f, true);
   } else {
     uint32_t col = c.mem.read32(v + 28);
     // Only a real UIColor paints. A program's own view keeps other values in

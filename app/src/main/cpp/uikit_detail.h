@@ -21,7 +21,7 @@ void fill_rect(Core& c, float x, float y, float w, float h, uint8_t r, uint8_t g
 void draw_image(Core& c, uint32_t img, float x, float y, float w, float h);
 std::string str_of(Core& c, uint32_t obj);
 void draw_text(Core& c, const std::string& s, float x, float y, float w, float h,
-               uint8_t r, uint8_t g, uint8_t b, uint8_t a, float font_size);
+               uint8_t r, uint8_t g, uint8_t b, uint8_t a, float font_size, bool center = false);
 void color_of(Core& c, uint32_t col, uint8_t& r, uint8_t& g, uint8_t& b, uint8_t& a);
 void draw_view(Core& c, uint32_t v, float ox, float oy);
 
