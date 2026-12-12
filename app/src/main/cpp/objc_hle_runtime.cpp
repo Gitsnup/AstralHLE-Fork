@@ -23,7 +23,10 @@ namespace astral {
 // core does the same: it looks in the frame's exception table for a handler,
 // writes the landing pad number and the exception into the record, and
 // resumes the frame at the address it saved when it entered the try block.
-static uint32_t sjlj_head = 0;    // innermost registered guest context
+// One chain per execution context: the frame loop and each guest thread have
+// their own stack, and a record from one stack must never be read as a frame of
+// another, or a throw looks for its handler in the wrong place.
+static std::map<uint32_t, uint32_t> sjlj_heads;   // context key -> innermost record
 
 // The last exception the guest threw. A run that ends in std::terminate is
 // then reported with the type and the place, not as a write to address 0.
@@ -312,7 +315,7 @@ void install_objc_hle_runtime(Fwd& F) {
     uint32_t ue = exc - 24;
     if (c.mem.read32(ue) != type) ue = exc - 20;
     if (c.mem.read32(ue) != type) ue = exc - 24;
-    for (uint32_t fc = sjlj_head; fc; fc = c.mem.read32(fc)) {
+    for (uint32_t fc = sjlj_heads[c.eh_thread_key]; fc; fc = c.mem.read32(fc)) {
       uint32_t lsda = c.mem.read32(fc + 28);
       if (!lsda) continue;
       int32_t site = (int32_t)c.mem.read32(fc + 4);
@@ -325,7 +328,7 @@ void install_objc_hle_runtime(Fwd& F) {
       c.mem.write32(fc + 8, ue);            // data[0]: the exception header
       c.mem.write32(fc + 12, value);        // data[1]: the catch index
       if (!eh_resume(c, fc)) continue;
-      sjlj_head = fc;
+      sjlj_heads[c.eh_thread_key] = fc;
       return;
     }
     std::string what = "C++ exception thrown";
@@ -358,12 +361,14 @@ void install_objc_hle_runtime(Fwd& F) {
   F["___cxa_call_terminate"] = terminate;
   F["___gxx_personality_sj0"] = [](Core& c) { c.ret(0); };
   F["_Unwind_SjLj_Register"] = [](Core& c) {
-    c.mem.write32(c.arg(0), sjlj_head);
-    sjlj_head = c.arg(0);
+    uint32_t& head = sjlj_heads[c.eh_thread_key];
+    c.mem.write32(c.arg(0), head);
+    head = c.arg(0);
     c.ret(0);
   };
   F["_Unwind_SjLj_Unregister"] = [](Core& c) {
-    if (c.arg(0) == sjlj_head) sjlj_head = c.mem.read32(c.arg(0));
+    uint32_t& head = sjlj_heads[c.eh_thread_key];
+    if (c.arg(0) == head) head = c.mem.read32(c.arg(0));
     c.ret(0);
   };
   F["_Unwind_SjLj_Raise_Exception"] = [](Core& c) { c.request_exit(134, "unhandled SjLj exception"); };

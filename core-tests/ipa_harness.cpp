@@ -125,6 +125,7 @@ int main(int argc, char** argv) {
   uint64_t max_insns = 50000000ull;
   uint32_t frames = 300;
   uint32_t fb_w = 0, fb_h = 0;   // --fb: compose at another size (quality test aid)
+  uint32_t ram_mb = 0;           // --ram: guest RAM limit in MB, as the app sets it
   std::vector<astral::Core::TouchEvent> touches;
   std::vector<std::string> watch;
   bool force_run = false;
@@ -160,6 +161,7 @@ int main(int argc, char** argv) {
       if (sscanf(argv[++i], "%dx%d", &w, &h) == 2 && w > 0 && h > 0) { fb_w = (uint32_t)w; fb_h = (uint32_t)h; }
       continue;
     }
+    if (a == "--ram" && i + 1 < argc) { ram_mb = (uint32_t)atoi(argv[++i]); continue; }
     if (a == "--frames" && i + 1 < argc) { frames = (uint32_t)atoi(argv[++i]); continue; }
     if (a == "--screenshot" && i + 1 < argc) { shot_path = argv[++i]; continue; }
     if (a == "--screenshot2" && i + 1 < argc) {
@@ -277,6 +279,7 @@ int main(int argc, char** argv) {
   core.app_name = fs::path(exe_name).stem().string();   // maps /<name>.app/... guest paths
   core.assert_nonfatal = true;                          // bring-up mode: keep going after misses
   core.force_run = force_run;                           // --force: no stop on unimplemented calls
+  if (ram_mb) core.ram_limit_mb = ram_mb;   // --ram: same heap size the app gives
   core.touch_events = touches;
   core.watch_ivars = watch;
   core.runloop_frames = frames;

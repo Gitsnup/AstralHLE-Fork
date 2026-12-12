@@ -69,6 +69,10 @@ class Core {
   };
   std::vector<GuestThread> threads;
   uint32_t thread_index = 0;               // the thread whose slice is running now
+  // Which execution context runs now: 0 is the frame loop, a guest thread is
+  // its index plus one. State that belongs to one stack (the setjmp exception
+  // chain) is kept per context, because two stacks cannot share it.
+  uint32_t eh_thread_key = 0;
   uint32_t ns_main_thread = 0;             // NSThread of the main thread
   uint32_t thread_slice = 300000;          // instructions a thread may run per frame
   bool thread_running = false;             // we are inside a guest thread's slice

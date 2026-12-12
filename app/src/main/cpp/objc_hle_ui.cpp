@@ -76,6 +76,7 @@ bool Core::thread_tick() {
     GuestThread& th = threads[ti];
     if (!th.ready || th.finished) continue;
     thread_index = (uint32_t)ti;
+    eh_thread_key = (uint32_t)ti + 1;   // this stack's own exception chain
     Cpu saved = cpu;
     const uint32_t saved_base = objc_arg_base, saved_dest = objc_stret_dest;
     for (int i = 0; i < 16; i++) cpu.r[i] = th.regs[i];
@@ -100,6 +101,7 @@ bool Core::thread_tick() {
     objc_stret_dest = saved_dest;
     cpu = saved;
     cpu.icount = saved.icount + ran;         // the thread's work counts for the run too
+    eh_thread_key = 0;                       // back on the frame loop's stack
     if (exited) return false;
   }
   return true;
