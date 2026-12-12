@@ -3,7 +3,9 @@
 #include "objc_internal.h"
 #include "gles.h"
 #include <algorithm>
+#include <cctype>
 #include <cstdio>
+#include <sys/stat.h>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -66,6 +68,32 @@ static void defaults_erase(Core& c, const std::string& key) {
 }
 
 
+// XML text: the five named entities and a numeric one. A game stores its names
+// and numbers in these, so they must come out as plain text.
+static std::string xml_unescape(const std::string& s) {
+  std::string o;
+  o.reserve(s.size());
+  for (size_t i = 0; i < s.size(); i++) {
+    if (s[i] != '&') { o += s[i]; continue; }
+    size_t e = s.find(';', i);
+    if (e == std::string::npos || e - i > 10) { o += s[i]; continue; }
+    std::string t = s.substr(i + 1, e - i - 1);
+    if (t == "amp") o += '&';
+    else if (t == "lt") o += '<';
+    else if (t == "gt") o += '>';
+    else if (t == "quot") o += '"';
+    else if (t == "apos") o += '\'';
+    else if (t.size() > 1 && t[0] == '#') {
+      unsigned long v = (t[1] == 'x' || t[1] == 'X') ? strtoul(t.c_str() + 2, nullptr, 16) : strtoul(t.c_str() + 1, nullptr, 10);
+      if (v < 0x80) o += (char)v;
+      else if (v < 0x800) { o += (char)(0xC0 | (v >> 6)); o += (char)(0x80 | (v & 0x3F)); }
+      else { o += (char)(0xE0 | (v >> 12)); o += (char)(0x80 | ((v >> 6) & 0x3F)); o += (char)(0x80 | (v & 0x3F)); }
+    } else { o += s.substr(i, e - i + 1); }
+    i = e;
+  }
+  return o;
+}
+
 void install_objc_hle_data(Fwd& F) {
   // ---- NSDictionary (values kept host-side, keyed by object address)
   F["NSDictionary|dictionaryWithObjectsAndKeys:"] = [](Core& c) {
@@ -127,6 +155,12 @@ void install_objc_hle_data(Fwd& F) {
   F["NSMutableArray|addObject:"] = [](Core& c) { nsarray_append(c, c.cpu.r[0], c.oarg(0)); c.ret(0); };
   F["NSArray|addObject:"] = F["NSMutableArray|addObject:"];
   F["NSMutableArray|arrayWithCapacity:"] = [](Core& c) { c.ret(nsarray(c, {})); };
+  F["NSMutableArray|arrayWithArray:"] = [](Core& c) {
+    uint32_t a = c.oarg(0), n = a ? c.mem.read32(a + 4) : 0, d = a ? c.mem.read32(a + 8) : 0;
+    std::vector<uint32_t> v;
+    for (uint32_t i = 0; i < n && d; i++) v.push_back(c.mem.read32(d + i * 4));
+    c.ret(nsarray(c, v));
+  };
   F["NSMutableArray|array"] = F["NSMutableArray|arrayWithCapacity:"];
   F["NSArray|arrayWithObjects:"] = [](Core& c) {
     // nil-terminated list of objects starting at the first argument
@@ -154,6 +188,13 @@ void install_objc_hle_data(Fwd& F) {
   };
   F["NSHTTPCookieStorage|sharedHTTPCookieStorage"] = F["NSURLCache|sharedURLCache"];
   F["NSMutableArray|removeAllObjects"] = [](Core& c) { c.mem.write32(c.cpu.r[0] + 4, 0); c.ret(0); };
+  // A path is split into parts and the file name is dropped from the end.
+  F["NSMutableArray|removeLastObject"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0], n = c.mem.read32(self + 4);
+    if (n) c.mem.write32(self + 4, n - 1);
+    c.ret(0);
+  };
+  F["NSArray|removeLastObject"] = F["NSMutableArray|removeLastObject"];
 
   // ---- NSNotificationCenter / NSFileManager / UIDevice / UIAccelerometer
   F["NSNotificationCenter|defaultCenter"] = [](Core& c) {
@@ -172,8 +213,9 @@ void install_objc_hle_data(Fwd& F) {
   F["NSFileManager|fileExistsAtPath:"] = [](Core& c) {
     std::string p = nsstring_read(c, c.oarg(0));
     std::string hp = host_path(c, p);
-    std::ifstream in(hp.empty() ? p : hp);
-    c.ret((uint32_t)(bool)in.good());
+    // A directory exists too, and opening one in a C++ stream throws.
+    struct stat st;
+    c.ret((uint32_t)(stat((hp.empty() ? p : hp).c_str(), &st) == 0));
   };
   F["NSFileManager|removeFileAtPath:handler:"] = [](Core& c) { c.ret(1); };
   // ---- touch event plumbing (synthetic touches injected by the run loop)
@@ -477,6 +519,144 @@ void install_objc_hle_data(Fwd& F) {
     c.mem.write32(obj + 8, c.arg(1));
     c.mem.write32(obj + 12, c.arg(9));
     c.ret(obj);
+  };
+
+  // ---- NSXMLParser. A game's resource loader reads its XML files here. The
+  // parser keeps the bytes at +4, their length at +8 and the delegate at +12.
+  // -parse reads the document and calls the delegate the same way iOS does.
+  F["NSXMLParser|initWithData:"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0], data = c.oarg(0);
+    if (getenv("ASTRAL_XMLDBG"))
+      fprintf(stderr, "XML initWithData: parser=0x%08x data=0x%08x dw=%08x %08x %08x\n", self, data,
+              data ? c.mem.read32(data) : 0, data ? c.mem.read32(data + 4) : 0, data ? c.mem.read32(data + 8) : 0);
+    c.mem.write32(self + 4, data ? c.mem.read32(data + 8) : 0);
+    c.mem.write32(self + 8, data ? c.mem.read32(data + 4) : 0);
+    c.mem.write32(self + 12, 0);
+    c.ret(self);
+  };
+  F["NSXMLParser|initWithContentsOfURL:"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0];
+    c.mem.write32(self + 4, 0); c.mem.write32(self + 8, 0); c.mem.write32(self + 12, 0);
+    c.ret(self);
+  };
+  F["NSXMLParser|initWithStream:"] = F["NSXMLParser|initWithContentsOfURL:"];
+  F["NSXMLParser|setDelegate:"] = [](Core& c) { c.mem.write32(c.cpu.r[0] + 12, c.oarg(0)); c.ret(0); };
+  F["NSXMLParser|setShouldProcessNamespaces:"] = [](Core& c) { c.ret(0); };
+  F["NSXMLParser|setShouldReportNamespacePrefixes:"] = [](Core& c) { c.ret(0); };
+  F["NSXMLParser|setShouldResolveExternalEntities:"] = [](Core& c) { c.ret(0); };
+  F["NSXMLParser|parse"] = [](Core& c) {
+    const uint32_t self = c.cpu.r[0];
+    const uint32_t buf = c.mem.read32(self + 4), len = c.mem.read32(self + 8), del = c.mem.read32(self + 12);
+    std::string doc;
+    if (buf && len) {
+      std::vector<uint8_t> b(len);
+      c.mem.read_bytes(buf, b.data(), len);
+      doc.assign((const char*)b.data(), len);
+    }
+    auto class_of = [&](uint32_t o) {
+      std::string s = c.objc_class_name_at(c.mem.read32(o));
+      if (s.empty()) { auto it = c.objc_obj_class.find(o); if (it != c.objc_obj_class.end()) s = it->second; }
+      return s;
+    };
+    const std::string dcls = del ? class_of(del) : std::string();
+    auto answers = [&](const char* sel) { return !dcls.empty() && c.objc_responds_to(dcls, sel); };
+    // iOS has an old and a new set of delegate methods: use the one the game has.
+    const bool start4 = answers("parser:didStartElement:namespaceURI:qualifiedName:attributes:");
+    const bool start2 = !start4 && answers("parser:didStartElement:attributes:");
+    const bool end3 = answers("parser:didEndElement:namespaceURI:qualifiedName:");
+    const bool end1 = !end3 && answers("parser:didEndElement:");
+    const bool chars = answers("parser:foundCharacters:");
+    // A delegate gets one call before the first element and one after the last:
+    // a document object often starts and closes its node tree there.
+    const bool doc_start = answers("parserDidStartDocument:");
+    const bool doc_end = answers("parserDidEndDocument:");
+    // ASTRAL_XMLDBG=1 shows what a game's parser expects and what it gets.
+    static const bool xmldbg = getenv("ASTRAL_XMLDBG") != nullptr;
+    if (xmldbg)
+      fprintf(stderr, "XML delegate=%s start4=%d start2=%d end3=%d end1=%d chars=%d doc=%zu bytes\n",
+              dcls.c_str(), (int)start4, (int)start2, (int)end3, (int)end1, (int)chars, doc.size());
+    auto text_node = [&](std::string& t) {
+      if (t.empty()) return;
+      std::string s = xml_unescape(t);
+      t.clear();
+      // The parser itself is the first argument of every delegate method.
+      if (chars && s.find_first_not_of(" \t\r\n") != std::string::npos)
+        c.objc_call(del, "parser:foundCharacters:", { self, nsstring(c, s) });
+    };
+    if (doc_start) c.objc_call(del, "parserDidStartDocument:", { self });
+    size_t i = 0, n = doc.size();
+    std::string text;
+    while (i < n) {
+      if (doc[i] != '<') { text += doc[i++]; continue; }
+      if (doc.compare(i, 4, "<!--") == 0) { size_t e = doc.find("-->", i); i = (e == std::string::npos) ? n : e + 3; continue; }
+      if (doc.compare(i, 9, "<![CDATA[") == 0) {
+        size_t e = doc.find("]]>", i);
+        if (e == std::string::npos) e = n;
+        text += doc.substr(i + 9, e - i - 9);
+        i = (e == n) ? n : e + 3;
+        continue;
+      }
+      if (doc.compare(i, 2, "<?") == 0 || doc.compare(i, 2, "<!") == 0) { size_t e = doc.find('>', i); i = (e == std::string::npos) ? n : e + 1; continue; }
+      text_node(text);
+      const bool closing = i + 1 < n && doc[i + 1] == '/';
+      size_t e = i + 1;
+      bool quote = false;
+      for (; e < n; e++) {
+        char ch = doc[e];
+        if (ch == '"' || ch == '\'') quote = !quote;
+        else if (ch == '>' && !quote) break;
+      }
+      std::string tag = doc.substr(i + 1, (e < n ? e : n) - i - 1);
+      if (closing && !tag.empty() && tag[0] == '/') tag.erase(0, 1);
+      bool selfclose = !tag.empty() && tag.back() == '/';
+      if (selfclose) tag.pop_back();
+      size_t k = 0;
+      while (k < tag.size() && !isspace((unsigned char)tag[k])) k++;
+      const std::string name = xml_unescape(tag.substr(0, k));
+      std::vector<std::pair<std::string, std::string>> attrs;
+      if (!closing) {
+        size_t a = k;
+        while (a < tag.size()) {
+          while (a < tag.size() && isspace((unsigned char)tag[a])) a++;
+          size_t ns = a;
+          while (a < tag.size() && tag[a] != '=' && !isspace((unsigned char)tag[a])) a++;
+          std::string an = tag.substr(ns, a - ns);
+          while (a < tag.size() && (isspace((unsigned char)tag[a]) || tag[a] == '=')) a++;
+          if (an.empty()) break;
+          std::string av;
+          if (a < tag.size() && (tag[a] == '"' || tag[a] == '\'')) {
+            char q = tag[a++];
+            size_t vs = a;
+            while (a < tag.size() && tag[a] != q) a++;
+            av = tag.substr(vs, a - vs);
+            if (a < tag.size()) a++;
+          }
+          attrs.push_back({ an, xml_unescape(av) });
+        }
+      }
+      if (xmldbg && !name.empty()) fprintf(stderr, "XML %s%s <%s>\n", closing ? "/" : "", selfclose ? "/" : "", name.c_str());
+      if (!closing && !name.empty()) {
+        uint32_t dict = c.objc_new_object("NSDictionary", 8);
+        auto& d = c.objc_dicts[dict];
+        d.clear();
+        for (auto& kv : attrs) d.push_back({ nsstring(c, kv.first), nsstring(c, kv.second) });
+        uint32_t nm = nsstring(c, name);
+        if (xmldbg)
+          fprintf(stderr, "XML name obj=0x%08x isa=0x%08x cstr=0x%08x dict=0x%08x disa=0x%08x nscls=0x%08x\n", nm, c.mem.read32(nm),
+                  c.mem.read32(nm + 4), dict, c.mem.read32(dict), c.objc_class_addr("NSString"));
+        if (start4) c.objc_call(del, "parser:didStartElement:namespaceURI:qualifiedName:attributes:", { self, nm, 0u, 0u, dict });
+        else if (start2) c.objc_call(del, "parser:didStartElement:attributes:", { self, nm, dict });
+      }
+      if ((selfclose || closing) && !name.empty()) {
+        if (end3) c.objc_call(del, "parser:didEndElement:namespaceURI:qualifiedName:", { self, nsstring(c, name), 0u, 0u });
+        else if (end1) c.objc_call(del, "parser:didEndElement:", { self, nsstring(c, name) });
+      }
+      if (c.exited) break;
+      i = (e < n) ? e + 1 : n;
+    }
+    if (!c.exited) text_node(text);
+    if (!c.exited && doc_end) c.objc_call(del, "parserDidEndDocument:", { self });
+    c.ret(1);
   };
 
 }

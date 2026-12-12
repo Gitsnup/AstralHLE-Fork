@@ -159,6 +159,10 @@ static bool cbi_png_decode(const std::vector<uint8_t>& file, uint32_t& w, uint32
 }
 
 bool read_host_file(Core& c, const std::string& path, std::vector<uint8_t>& out) {
+  // A directory is not a file. Reading one throws out of the C++ stream, which
+  // ends the process, so check the type first.
+  struct stat st;
+  if (stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode)) return false;
   std::ifstream in(path, std::ios::binary);
   if (!in) return false;
   out.assign((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
@@ -169,7 +173,10 @@ uint32_t read_file_as_nsdata(Core& c, const std::string& gpath) {
   std::vector<uint8_t> bytes;
   std::string hp = host_path(c, gpath);
   if (hp.empty()) hp = gpath;   // path may already be a host path
-  if (!read_host_file(c, hp, bytes)) return 0;
+  bool ok = read_host_file(c, hp, bytes);
+  if (getenv("ASTRAL_XMLDBG"))
+    fprintf(stderr, "XML read path='%s' host='%s' ok=%d size=%zu\n", gpath.c_str(), hp.c_str(), (int)ok, bytes.size());
+  if (!ok) return 0;
   return nsdata(c, bytes);
 }
 
@@ -177,6 +184,7 @@ uint32_t read_file_as_nsdata(Core& c, const std::string& gpath) {
 uint32_t image_from_file(Core& c, const std::string& gpath) {
   std::vector<uint8_t> bytes;
   std::string hp = host_path(c, gpath);
+  if (getenv("ASTRAL_XMLDBG")) fprintf(stderr, "XML image gpath='%s' host='%s'\n", gpath.c_str(), hp.c_str());
   if (getenv("ASTRAL_PNGDBG")) { c.out("[png] hp='"); c.out(hp); c.out("'\n"); }
   if (hp.empty()) hp = gpath;
   if (!read_host_file(c, hp, bytes)) { if (getenv("ASTRAL_PNGDBG")) { c.out("[png] read failed hp='"); c.out(hp); c.out("'\n"); } return 0; }

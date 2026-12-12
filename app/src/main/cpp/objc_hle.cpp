@@ -89,9 +89,41 @@ void install_objc_hle(Core& core) {
   // nsdata(): length at +4, buffer at +8.
   F["NSString|dataUsingEncoding:"] = [](Core& c) {
     std::string s = nsstring_read(c, c.cpu.r[0]);
+    if (getenv("ASTRAL_XMLDBG"))
+      fprintf(stderr, "XML dataUsingEncoding: self=0x%08x w=%08x %08x %08x %08x str='%s' caller=%s\n", c.cpu.r[0],
+              c.mem.read32(c.cpu.r[0]), c.mem.read32(c.cpu.r[0] + 4), c.mem.read32(c.cpu.r[0] + 8),
+              c.mem.read32(c.cpu.r[0] + 12), s.c_str(), c.symbol_near(c.cpu.r[14] & ~1u).c_str());
     c.ret(nsdata(c, std::vector<uint8_t>(s.begin(), s.end())));
   };
   F["NSString|dataUsingEncoding:allowLossyConversion:"] = F["NSString|dataUsingEncoding:"];
+  // Paths: a game splits one into parts to build a file name, then joins them
+  // again. The parts of "/a/b" are ("/", "a", "b").
+  F["NSString|pathComponents"] = [](Core& c) {
+    std::string s = nsstring_read(c, c.cpu.r[0]);
+    std::vector<uint32_t> v;
+    size_t i = 0;
+    if (!s.empty() && s[0] == '/') v.push_back(nsstring(c, "/"));
+    while (i < s.size()) {
+      while (i < s.size() && s[i] == '/') i++;
+      size_t st = i;
+      while (i < s.size() && s[i] != '/') i++;
+      if (i > st) v.push_back(nsstring(c, s.substr(st, i - st)));
+    }
+    c.ret(nsarray(c, v));
+  };
+  F["NSString|pathWithComponents:"] = [](Core& c) {
+    uint32_t a = c.oarg(0);
+    uint32_t n = a ? c.mem.read32(a + 4) : 0, d = a ? c.mem.read32(a + 8) : 0;
+    std::string out;
+    for (uint32_t i = 0; i < n; i++) {
+      std::string s = nsstring_read(c, d ? c.mem.read32(d + i * 4) : 0);
+      if (s.empty()) continue;
+      if (!out.empty() && out.back() != '/') out += '/';
+      out += s[0] == '/' ? s.substr(1) : s;
+    }
+    if (out.empty()) out = "/";
+    c.ret(nsstring(c, out));
+  };
   F["NSString|cString"] = F["NSString|UTF8String"];
   F["NSString|lossyCString"] = F["NSString|UTF8String"];
   F["NSString|length"] = [](Core& c) { c.ret((uint32_t)nsstring_read(c, c.cpu.r[0]).size()); };
@@ -161,7 +193,17 @@ void install_objc_hle(Core& core) {
     if (!type.empty()) path += "." + type;
     c.ret(nsstring(c, path));
   };
-  F["NSBundle|pathForResource:ofType:inDirectory:"] = F["NSBundle|pathForResource:ofType:"];
+  // The directory is part of the path: a pack lives in its own folder.
+  F["NSBundle|pathForResource:ofType:inDirectory:"] = [](Core& c) {
+    std::string name = nsstring_read(c, c.oarg(0)), type = nsstring_read(c, c.oarg(1)), dir = nsstring_read(c, c.oarg(2));
+    std::string path = "/var/mobile/Applications/AstralHLE/" + c.app_name + ".app/";
+    if (!dir.empty()) path += dir + "/";
+    path += name;
+    if (!type.empty()) path += "." + type;
+    if (getenv("ASTRAL_XMLDBG"))
+      fprintf(stderr, "XML bundle name='%s' type='%s' dir='%s' -> '%s'\n", name.c_str(), type.c_str(), dir.c_str(), path.c_str());
+    c.ret(nsstring(c, path));
+  };
   F["NSBundle|infoDictionary"] = [](Core& c) { c.ret(0); };
   // -loadNibNamed:owner: builds the nib next to the executable and connects its outlets.
   F["NSBundle|loadNibNamed:owner:"] = [](Core& c) {

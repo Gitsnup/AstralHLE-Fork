@@ -123,7 +123,9 @@ void Core::load_objc_classes() {
 // --------------------------------------------------------------------------
 uint32_t Core::objc_class_addr(const std::string& cls) {
   auto it = objc_classes.find(cls);
-  if (it != objc_classes.end()) return it->second.addr;
+  // A category on a system class adds an entry with no class struct (addr 0):
+  // the class itself is the HLE trap, so do not hand out a nil class word.
+  if (it != objc_classes.end() && it->second.addr) return it->second.addr;
   return trap_addr("_OBJC_CLASS_$_" + cls);
 }
 
@@ -239,8 +241,22 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   // A game sometimes hands objc_msgSend a pointer to the object instead of the
   // object (a C++ reference to an id, or a struct that starts with the object).
   // Follow that pointer while it leads to a class we know.
+  // A class word can be a classref: a slot that holds the class. A constant
+  // string keeps its isa that way, so name the class through the slot.
+  auto isa_name = [&](uint32_t w) -> std::string {
+    std::string n = objc_class_name_at(w);
+    // Only a slot in the loader's data area can be a classref (a constant
+    // string keeps its isa that way). A heap or stack slot that holds a class
+    // is a copy of an object pointer, not a class word: follow it one step
+    // further instead of believing it.
+    if (n.empty() && w >= 0x60000000u && w < data_ptr_ && mem.mapped(w)) {
+      uint32_t t = mem.read32(w);
+      if (t != w) n = objc_class_name_at(t);
+    }
+    return n;
+  };
   bool followed = false;
-  if (self && mem.mapped(self) && objc_class_name_at(mem.read32(self)).empty()) {
+  if (self && mem.mapped(self) && isa_name(mem.read32(self)).empty()) {
     // self is not an object. Walk the pointers it holds: a stack slot can point
     // to another slot (a copy of self), and only the last one holds the object.
     // An address is the object when its first word names a class we know.
@@ -249,7 +265,7 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
     for (int hop = 0; hop < 4 && p; hop++) {
       if (!mem.mapped(p)) break;
       uint32_t w = mem.read32(p);
-      std::string n = objc_class_name_at(w);
+      std::string n = isa_name(w);
       if (!n.empty()) {                       // p is an object of class n
         // Only take it when that object is the one that answers the message.
         if (objc_responds_to(n, sel)) { self = p; followed = true; }
@@ -314,7 +330,7 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   if (cls.empty() && self) {
     // An object the guest made itself (a stack object or one from its own
     // alloc) is not in our table; its class is in its first word.
-    std::string n = objc_class_name_at(mem.read32(self));
+    std::string n = isa_name(mem.read32(self));
     if (!n.empty()) { cls = n; objc_obj_class[self] = n; }
   }
   if (cls.empty() && force_run) {
@@ -356,8 +372,30 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   if (env_msgs) {
     static std::set<std::string> seen;
     std::string key = cls + "|" + sel;
-    if (seen.insert(key).second)
-      fprintf(stderr, "MSG %s self=0x%08x r2=0x%08x r3=0x%08x\n", key.c_str(), self, cpu.r[2], cpu.r[3]);
+    if (seen.insert(key).second) {
+      // A register that holds a printable string is shown as text: that names
+      // the pack, file or key a game asks for.
+      auto peek = [&](uint32_t p) -> std::string {
+        if (!p || !mem.mapped(p)) return std::string();
+        // An NSString object (the common case for a name argument).
+        uint32_t w = mem.read32(p);
+        std::string cls = objc_class_name_at(w);
+        if (cls.empty() && w >= 0x60000000u && w < data_ptr_ && mem.mapped(w)) cls = objc_class_name_at(mem.read32(w));
+        std::string s = cls == "NSString" ? nsstring_read(*this, p) : mem.cstring(p, 64);
+        if (!s.empty()) {
+          bool printable = true;
+          for (char ch : s) if ((unsigned char)ch < 0x20 || (unsigned char)ch > 0x7e) printable = false;
+          if (printable) return "'" + s + "'";
+        }
+        // Not text: show the object words so its layout can be seen.
+        char b[80];
+        snprintf(b, sizeof b, "{%08x %08x %08x %08x}", mem.read32(p), mem.read32(p + 4), mem.read32(p + 8), mem.read32(p + 12));
+        return b;
+      };
+      fprintf(stderr, "MSG %s self=0x%08x r2=0x%08x%s r3=0x%08x%s\n", key.c_str(), self, cpu.r[2],
+              peek(cpu.r[2]).empty() ? "" : (" " + peek(cpu.r[2])).c_str(), cpu.r[3],
+              peek(cpu.r[3]).empty() ? "" : (" " + peek(cpu.r[3])).c_str());
+    }
   }
 
   std::string c = super_start ? objc_class_name_at(super_start) : cls;
@@ -451,7 +489,11 @@ static std::string hexs(uint32_t v) { char b[16]; snprintf(b, sizeof b, "0x%08x"
 static std::string objc_stop_text(Core& c, Stop s) {
   switch (s) {
     case Stop::Limit: return "instruction limit reached in nested call";
-    case Stop::Fault: return "memory " + std::string(c.mem.fault_write ? "write" : "read") + " fault at " + hexs(c.mem.fault_addr) + ", pc=" + hexs(c.cpu.r[15]);
+    case Stop::Fault: {
+      std::string sym = c.symbol_near(c.cpu.r[15] & ~1u);
+      return "memory " + std::string(c.mem.fault_write ? "write" : "read") + " fault at " + hexs(c.mem.fault_addr) + ", pc=" + hexs(c.cpu.r[15]) +
+             (sym.empty() ? "" : " in " + sym);
+    }
     case Stop::Undefined: return "unsupported instruction " + hexs(c.cpu.last_insn) + " at pc=" + hexs(c.cpu.r[15] - (c.cpu.thumb ? 2 : 4));
     case Stop::Swi: return "SWI #" + std::to_string(c.cpu.swi_num) + " in nested call";
     case Stop::Trap: return "trap stopped in nested call";

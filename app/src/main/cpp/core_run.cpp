@@ -123,6 +123,13 @@ Stop Core::pump(uint64_t limit) {
     }
     Stop s = cpu.run(limit - cpu.icount);
     if (s == Stop::Trap) { if (!dispatch_trap()) return Stop::Trap; continue; }
+    // ASTRAL_FAULTDBG=1 shows the registers at a fault: the register that holds
+    // the small address names what the guest dereferenced as nil.
+    if (s == Stop::Fault && getenv("ASTRAL_FAULTDBG"))
+      fprintf(stderr, "FAULT pc=0x%08x addr=0x%08x %s lr=0x%08x sp=0x%08x r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x r4=0x%08x r5=0x%08x r6=0x%08x r7=0x%08x last=%s caller=%s\n",
+              cpu.r[15], mem.fault_addr, mem.fault_write ? "write" : "read", cpu.r[14], cpu.r[13],
+              cpu.r[0], cpu.r[1], cpu.r[2], cpu.r[3], cpu.r[4], cpu.r[5], cpu.r[6], cpu.r[7],
+              last_imp.c_str(), symbol_near(cpu.r[14] & ~1u).c_str());
     return s;
   }
 }
