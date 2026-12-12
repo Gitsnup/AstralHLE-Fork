@@ -183,6 +183,10 @@ void install_hle(Core& core) {
   F["_strtoul"] = F["_strtol"];
   F["_toupper"] = [](Core& c) { c.ret((uint32_t)toupper((int)c.arg(0))); };
   F["_tolower"] = [](Core& c) { c.ret((uint32_t)tolower((int)c.arg(0))); };
+  F["__tolower"] = F["_tolower"];
+  F["___tolower"] = F["_tolower"];
+  F["__toupper"] = F["_toupper"];
+  F["___toupper"] = F["_toupper"];
   F["___maskrune"] = [](Core& c) {   // used by isalpha() etc.: look the character class up in our rune table
     uint32_t ch = c.arg(0) & 0xFF, mask = c.arg(1); uint32_t table = 0;
     bool is_data; table = c.data_symbol("__DefaultRuneLocale", is_data);
@@ -322,6 +326,27 @@ void install_hle(Core& core) {
   F["_getenv"] = [](Core& c) { c.ret(0); };
   F["_setenv"] = [](Core& c) { c.ret(0); };
   F["_abs"] = [](Core& c) { int v = (int)c.arg(0); c.ret((uint32_t)(v < 0 ? -v : v)); };
+  // setjmp and longjmp back the Lua error handler and the audio callbacks.
+  // The buffer is ours to define: it holds the resume address, the stack
+  // pointer and the callee saved registers, in that order.
+  F["_setjmp"] = [](Core& c) {
+    uint32_t b = c.arg(0);
+    c.mem.write32(b + 0, c.cpu.r[14]);
+    c.mem.write32(b + 4, c.cpu.r[13]);
+    for (int i = 0; i < 8; i++) c.mem.write32(b + 8 + i * 4, c.cpu.r[4 + i]);
+    c.ret(0);
+  };
+  F["__setjmp"] = F["_setjmp"];
+  F["_sigsetjmp"] = F["_setjmp"];
+  F["_longjmp"] = [](Core& c) {
+    uint32_t b = c.arg(0), v = c.arg(1) ? c.arg(1) : 1, pc = c.mem.read32(b + 0);
+    c.cpu.r[13] = c.mem.read32(b + 4);
+    for (int i = 0; i < 8; i++) c.cpu.r[4 + i] = c.mem.read32(b + 8 + i * 4);
+    c.cpu.r[0] = v;
+    c.cpu.r[14] = pc;
+  };
+  F["__longjmp"] = F["_longjmp"];
+  F["_siglongjmp"] = F["_longjmp"];
   F["___error"] = [](Core& c) { static uint32_t cell = 0; if (!cell) cell = c.guest_alloc(4); c.ret(cell); };
   F["_strerror"] = [](Core& c) { static uint32_t s = 0; if (!s) s = c.alloc_cstr("error"); c.ret(s); };
   F["_sysconf"] = [](Core& c) { uint32_t n = c.arg(0); c.ret(n == 29 ? 4096 : (n == 57 || n == 58) ? 1 : 0xFFFFFFFFu); };
