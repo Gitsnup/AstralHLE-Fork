@@ -87,49 +87,23 @@ static uint32_t eh_landing_pad(Core& c, uint32_t lsda, uint32_t site, uint32_t t
   return 0;
 }
 // Returns to the frame that owns FC, the way longjmp (fc->jbuf, 1) does.
-// The record sits on that frame's stack, and the frame's landing pad code
-// starts with "ldr rX, [sp, #offset]" where offset is fc - sp. So we take the
-// saved stack pointer and receiver from the record and keep the pair whose
-// receiver really begins with that load: that proves both values are right.
+// The compiler writes the buffer itself, right before it registers the
+// context: {frame pointer, receiver address, stack pointer}. The receiver
+// reads the pad number and the exception back out of the record on the stack,
+// so those three values are all this needs.
 static bool eh_resume(Core& c, uint32_t fc) {
-  uint32_t w[12];
-  for (int i = 0; i < 12; i++) w[i] = c.mem.read32(fc + 32 + i * 4);
-  if (getenv("ASTRAL_EHDBG")) {
-    fprintf(stderr, "RES fc=%08x w:", fc);
-    for (int i = 0; i < 8; i++) fprintf(stderr, " %08x", w[i]);
-    fprintf(stderr, "\n");
-    for (int ri = 0; ri < 8; ri++) {
-      if (w[ri] < 0x2c78 || w[ri] > 0x160000) continue;
-      fprintf(stderr, "RES   recv=%08x:", w[ri]);
-      for (int k = 0; k < 4; k++) fprintf(stderr, " %08x", c.mem.read32(w[ri] + k * 4));
-      fprintf(stderr, "\n");
-    }
-  }
-  for (int si = 0; si < 12; si++) {
-    uint32_t sp = w[si];
-    if (sp < 0x1000 || sp >= 0xfffff000u) continue;
-    for (int d = -8; d <= 8; d += 4) {
-      uint32_t off = fc - sp + (uint32_t)d;
-      if (off == 0 || off > 0x400) continue;
-      for (int ri = 0; ri < 12; ri++) {
-        uint32_t recv = w[ri];
-        if (recv < 0x2c78 || recv > 0x160000) continue;
-        for (int k = 0; k < 16; k++) {
-          uint32_t ins = c.mem.read32(recv + k * 4);
-          if ((ins & 0xffff0000u) == 0xe59d0000u && (ins & 0xfffu) == off) {
-            c.cpu.r[13] = fc - off;
-            // The record keeps the frame's callee saved registers after the
-            // three control words, so the handler sees the values it had.
-            for (int i = 0; i < 8; i++) c.cpu.r[4 + i] = w[3 + i];
-            c.cpu.r[0] = 1;                 // __builtin_longjmp value
-            c.cpu.r[14] = recv + k * 4;     // the frame's landing pad code
-            return true;
-          }
-        }
-      }
-    }
-  }
-  return false;
+  uint32_t jb = fc + 32;
+  uint32_t fp = c.mem.read32(jb);
+  uint32_t recv = c.mem.read32(jb + 4);
+  uint32_t sp = c.mem.read32(jb + 8);
+  if (recv < 0x2c78 || recv > 0x160000 || sp < 0x1000 || sp >= 0xfffff000u) return false;
+  c.cpu.r[13] = sp;
+  c.cpu.r[7] = fp;
+  c.cpu.r[11] = fp;
+  c.cpu.r[0] = 1;                        // __builtin_longjmp value
+  c.cpu.r[14] = recv;                    // the frame's landing pad code
+  if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "RES fc=%08x fp=%08x recv=%08x sp=%08x\n", fc, fp, recv, sp);
+  return true;
 }
 // Handles the guest holds for files it opened (see _fopen below).
 static std::map<uint32_t, FILE*> g_files;

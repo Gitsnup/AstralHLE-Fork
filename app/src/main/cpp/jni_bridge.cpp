@@ -1,6 +1,7 @@
 #include <jni.h>
 #include <string>
 #include "core.h"
+#include "objc_internal.h"
 
 // The Java side unpacks the game's whole .app folder and passes the executable inside it. The core
 // then finds the nib files and images next to that file, and maps /<name>.app/... guest paths to it.
