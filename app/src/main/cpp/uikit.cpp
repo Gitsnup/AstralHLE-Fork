@@ -141,6 +141,19 @@ void draw_view(Core& c, uint32_t v, float ox, float oy) {
     uint8_t cr, cg, cb, ca; color_of(c, col, cr, cg, cb, ca);
     float fs = fnt ? fbits(c.mem.read32(fnt + 4)) : 17.0f;
     draw_text(c, str_of(c, txt), x, y, w, h, cr, cg, cb, ca, fs);
+  } else if (cls == "UIButton") {
+    // A rounded rect button: a light face, a gray edge and the title in the
+    // middle. The corners are cut by two pixels to give the rounded look.
+    uint8_t face = 246, edge = 150;
+    fill_rect(c, x + 2, y, w - 4, h, face, face, face, 255);
+    fill_rect(c, x, y + 2, w, h - 4, face, face, face, 255);
+    fill_rect(c, x + 2, y, w - 4, 1, edge, edge, edge, 255);
+    fill_rect(c, x + 2, y + h - 1, w - 4, 1, edge, edge, edge, 255);
+    fill_rect(c, x, y + 2, 1, h - 4, edge, edge, edge, 255);
+    fill_rect(c, x + w - 1, y + 2, 1, h - 4, edge, edge, edge, 255);
+    uint32_t title = c.mem.read32(v + 40);
+    if (getenv("ASTRAL_FBDBG")) fprintf(stderr, "btn %08x at %.0f,%.0f %.0fx%.0f title=%08x\n", v, x, y, w, h, title);
+    if (title) draw_text(c, str_of(c, title), x, y, w, h, 40, 60, 120, 255, 16.0f);
   } else {
     uint32_t col = c.mem.read32(v + 28);
     // Only a real UIColor paints. A program's own view keeps other values in
@@ -187,6 +200,15 @@ uint32_t Core::view_hit_test(uint32_t v, float x, float y) {
 // A tap on a control runs the actions stored by -addTarget:action:forControlEvents:.
 void Core::tap_controls(float x, float y) {
   uint32_t hit = ui_window ? view_hit_test(ui_window, x, y) : 0;
+  if (getenv("ASTRAL_UITAPDBG")) {
+    std::string cls;
+    if (hit) {
+      cls = objc_class_name_at(mem.read32(hit));
+      auto it = objc_obj_class.find(hit);
+      if (cls.empty() && it != objc_obj_class.end()) cls = it->second;
+    }
+    fprintf(stderr, "TAP %.0f,%.0f -> %s %08x (controls %zu)\n", x, y, cls.c_str(), hit, control_targets.size());
+  }
   for (int hop = 0; hop < 8 && hit; hop++) {
     auto it = control_targets.find(hit);
     if (it != control_targets.end()) {

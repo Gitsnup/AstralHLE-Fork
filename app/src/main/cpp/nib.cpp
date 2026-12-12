@@ -8,6 +8,7 @@
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <dirent.h>
 #include <functional>
 #include <string>
 #include <vector>
@@ -237,6 +238,34 @@ bool read_plist_string(const std::string& path, const std::string& key, std::str
   return read_plist_string_impl(path, key, out);
 }
 
+// A nib sits in the bundle root or in a language folder (English.lproj and the
+// like). Newer builds move every nib into one of those folders.
+bool nib_path(Core& c, const std::string& name, std::string& out) {
+  std::string dir = c.bundle_dir.empty() ? c.game_dir : c.bundle_dir;
+  if (dir.empty()) return false;
+  std::string plain = dir + "/" + name + ".nib";
+  std::ifstream test(plain, std::ios::binary);
+  if (test) { out = plain; return true; }
+  for (const char* lang : { "English", "en", "Base" }) {
+    std::string p = dir + "/" + lang + ".lproj/" + name + ".nib";
+    std::ifstream f(p, std::ios::binary);
+    if (f) { out = p; return true; }
+  }
+  if (DIR* d = opendir(dir.c_str())) {
+    std::string found;
+    while (struct dirent* e = readdir(d)) {
+      std::string n = e->d_name;
+      if (n.size() < 6 || n.compare(n.size() - 6, 6, ".lproj") != 0) continue;
+      std::string p = dir + "/" + n + "/" + name + ".nib";
+      std::ifstream f(p, std::ios::binary);
+      if (f) { found = p; break; }
+    }
+    closedir(d);
+    if (!found.empty()) { out = found; return true; }
+  }
+  return false;
+}
+
 bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_view,
               const std::string& owner_class, uint32_t* out_window) {
   if (out_view) *out_view = 0;
@@ -301,6 +330,9 @@ bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_vi
       cls = str(O[idx].get("UIClassName"));
       if (cls.empty()) return 0;
     }
+    // A rounded rect button is a plain UIButton: same view, same title, so the
+    // button methods and the drawing of a button must apply to it too.
+    if (cls == "UIRoundedRectButton") cls = "UIButton";
     if (cls == "UIImageNibPlaceholder") {
       uint32_t img = c.load_image(str(O[idx].get("UIResourceName")));
       inst[idx] = img;
@@ -350,6 +382,44 @@ bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_vi
     if (const PV* fo = O[idx].get("UIFont")) { uint32_t f = make((uint32_t)uid_of(fo)); if (f) c.mem.write32(obj + 36, f); }
     if (const PV* bg = O[idx].get("UIBackgroundColor")) { uint32_t col = make((uint32_t)uid_of(bg)); if (col) c.mem.write32(obj + 28, col); }
     if (const PV* hd = O[idx].get("UIHidden")) c.mem.write32(obj + 24, (hd->kind == PV::Bool && hd->b) ? 1 : 0);
+    // A button keeps its title per state in a dictionary. Take the normal
+    // state (key 0), which is what the picture shows until the game changes it.
+    if (cls == "UIButton") {
+      const PV* st = O[idx].get("UIButtonStatefulContent");
+      if (getenv("ASTRAL_TRACE")) fprintf(stderr, "[nib] button obj %u state=%d\n", idx, st ? (int)st->kind : -1);
+      if (st && st->kind == PV::UID && st->uid < O.size()) {
+        const PV& sd = O[st->uid];
+        // NS.keys and NS.objects can be an inline array or a reference to one.
+        auto as_arr = [&](const PV* v) -> const std::vector<PV>* {
+          if (!v) return nullptr;
+          if (v->kind == PV::Array) return &v->arr;
+          return array_of(v);
+        };
+        const std::vector<PV>* keys = as_arr(sd.get("NS.keys"));
+        const std::vector<PV>* vals = as_arr(sd.get("NS.objects"));
+        int pick = -1;
+        if (keys && vals && keys->size() == vals->size()) {
+          for (size_t k = 0; k < keys->size(); k++) {
+            int ku = uid_of(&(*keys)[k]);
+            if (ku >= 0 && (size_t)ku < O.size() && O[ku].kind == PV::Int && O[ku].i == 0) { pick = (int)k; break; }
+          }
+        }
+        if (pick < 0 && vals && !vals->empty()) pick = 0;
+        if (vals && pick >= 0 && pick < (int)vals->size()) {
+          int ci = uid_of(&(*vals)[(size_t)pick]);
+          if (ci >= 0 && (size_t)ci < O.size()) {
+            const PV& content = O[(size_t)ci];
+            if (const PV* t = content.get("UITitle")) {
+              std::string title = str(t);
+              if (!title.empty()) {
+                c.mem.write32(obj + 40, nsstring(c, title));
+                if (getenv("ASTRAL_TRACE")) fprintf(stderr, "[nib] button %08x title '%s'\n", obj, title.c_str());
+              }
+            }
+          }
+        }
+      }
+    }
     if (const std::vector<PV>* subs = array_of(O[idx].get("UISubviews")))
       for (auto& e : *subs) { uint32_t sv = make((uint32_t)uid_of(&e)); if (sv) add_subview(c, obj, sv); }
     return obj;
@@ -360,6 +430,15 @@ bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_vi
     for (auto& e : *conns) {
       if (e.kind != PV::UID || e.uid >= O.size()) continue;
       const PV& conn = O[e.uid];
+      // A button action: a tap on the source runs the named method of the target.
+      if (class_name(e.uid) == "UIRuntimeEventConnection") {
+        uint32_t btn = make((uint32_t)uid_of(conn.get("UISource")));
+        uint32_t tgt = make((uint32_t)uid_of(conn.get("UIDestination")));
+        std::string sel = str(conn.get("UILabel"));
+        if (getenv("ASTRAL_TRACE")) fprintf(stderr, "[nib] action %s on %08x -> %08x\n", sel.c_str(), btn, tgt);
+        if (btn && tgt && !sel.empty()) c.control_targets[btn].push_back({tgt, sel});
+        continue;
+      }
       uint32_t src = make((uint32_t)uid_of(conn.get("UISource")));
       uint32_t dst = make((uint32_t)uid_of(conn.get("UIDestination")));
       std::string label = str(conn.get("UILabel"));
@@ -371,6 +450,7 @@ bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_vi
         if (it != c.objc_obj_class.end()) scls = it->second;
       }
       uint32_t off = c.objc_ivar_offset(scls, label);
+      if (getenv("ASTRAL_TRACE")) fprintf(stderr, "[nib] outlet %s.%s off=%u dst=%08x\n", scls.c_str(), label.c_str(), off, dst);
       if (off) c.mem.write32(src + off, dst);
     }
   }

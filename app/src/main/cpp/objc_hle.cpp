@@ -255,7 +255,9 @@ void install_objc_hle(Core& core) {
     std::string dir = c.bundle_dir.empty() ? c.game_dir : c.bundle_dir;
     if (name.size() > 4 && name.compare(name.size() - 4, 4, ".nib") == 0) name.resize(name.size() - 4);
     uint32_t view = 0;
-    bool ok = !name.empty() && !dir.empty() && load_nib(c, dir + "/" + name + ".nib", owner, &view);
+    std::string path;
+    if (!name.empty()) nib_path(c, name, path);
+    bool ok = !path.empty() && load_nib(c, path, owner, &view);
     c.ret(ok ? 1 : 0);
   };
   F["NSBundle|loadNibNamed:owner:options:"] = F["NSBundle|loadNibNamed:owner:"];

@@ -105,6 +105,9 @@ class Core {
   std::vector<uint8_t> ui_fb;                     // RGBA8888, top row first
   // A window behind an OpenGL view is not painted: the GL picture is the screen.
   bool ui_skip_window_bg = false;
+  // A view can be turned by -setTransform:. A quarter turn of the window turns
+  // the GL picture with it when the app composes the frame.
+  std::unordered_map<uint32_t, std::array<float, 6>> view_xform;
   // UIControl target/action pairs: a tap on a button runs its action.
   struct ControlTarget { uint32_t target = 0; std::string sel; };
   std::unordered_map<uint32_t, std::vector<ControlTarget>> control_targets;
@@ -301,6 +304,8 @@ bool read_plist_string(const std::string& path, const std::string& key, std::str
 
 // Loads a keyed-archive nib. When owner_class is given, the nib's object of that
 // class is the passed owner (so outlet connections land on it) instead of a new object.
+// Finds a nib in the bundle root or in one of its language folders.
+bool nib_path(Core& c, const std::string& name, std::string& out);
 bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_view,
               const std::string& owner_class = std::string(), uint32_t* out_window = nullptr);
 

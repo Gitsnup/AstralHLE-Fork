@@ -200,6 +200,7 @@ static bool view_like(const std::string& cls) {
 uint32_t Core::objc_new_object(const std::string& cls, uint32_t bytes) {
   uint32_t sz = bytes;
   if (view_like(cls) && sz < 40) sz = 40;
+  if (cls == "UIButton" && sz < 48) sz = 48;   // +40 holds the button title
   auto it = objc_classes.find(cls);
   if (it != objc_classes.end() && it->second.instance_size > sz) sz = it->second.instance_size;
   uint32_t obj = guest_alloc(sz);

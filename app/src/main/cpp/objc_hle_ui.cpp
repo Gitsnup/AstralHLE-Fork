@@ -282,7 +282,8 @@ void install_objc_hle_ui(Fwd& F) {
       std::string dir = c.bundle_dir.empty() ? c.game_dir : c.bundle_dir;
       if (!dir.empty()) {
         uint32_t win = 0;
-        std::string path = dir + "/" + c.main_nib + ".nib";
+        std::string path;
+        if (!nib_path(c, c.main_nib, path)) path = dir + "/" + c.main_nib + ".nib";
         if (load_nib(c, path, del, nullptr, dname, &win)) {
           if (win) c.ui_window = win;
           c.log += "\n[nib] main nib " + c.main_nib + " loaded" + (win ? " window " + std::to_string(win) : std::string(" (no window)"));

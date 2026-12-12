@@ -80,7 +80,14 @@ void install_uikit_hle(Core& core) {
     c.ret(1);
   };
   F["UIControl|allTargets"] = [](Core& c) { c.ret(0); };
-  F["UIButton|titleForState:"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 28)); };
+  F["UIButton|titleForState:"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 40)); };
+  F["UIButton|setTitle:forState:"] = [](Core& c) {
+    c.mem.write32(c.cpu.r[0] + 40, c.oarg(0));
+    if (getenv("ASTRAL_TRACE")) fprintf(stderr, "[dbg] setTitle on %08x\n", c.cpu.r[0]);
+    c.ret(0);
+  };
+  F["UIButton|setTitle:"] = F["UIButton|setTitle:forState:"];
+  F["UIButton|titleLabel"] = [](Core& c) { c.ret(0); };
 
   // ---- UIViewController: build the view through the game's own loadView
   F["UIViewController|view"] = [](Core& c) {
@@ -100,7 +107,9 @@ void install_uikit_hle(Core& core) {
       // The Android app gives only the executable path, so the bundle folder
       // comes from game_dir there; the host tools also set bundle_dir.
       std::string nib_dir = c.bundle_dir.empty() ? c.game_dir : c.bundle_dir;
-      if (!nib_dir.empty() && load_nib(c, nib_dir + "/" + cls + ".nib", self, &nv) && nv) {
+      std::string nib_file;
+      if (!nib_dir.empty()) nib_path(c, cls, nib_file);
+      if (!nib_file.empty() && load_nib(c, nib_file, self, &nv) && nv) {
         c.objc_obj_payload[self] = nv;
         v = nv;
       }
@@ -218,10 +227,22 @@ void install_uikit_hle(Core& core) {
   F["UIView|isUserInteractionEnabled"] = [](Core& c) { c.ret(1); };
   F["UIView|isMultipleTouchEnabled"] = [](Core& c) { c.ret(0); };
   F["UIView|isExclusiveTouch"] = [](Core& c) { c.ret(0); };
+  F["UIView|setTransform:"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0];
+    for (int i = 0; i < 6; i++) c.view_xform[self][(size_t)i] = fbits(c.arg(1 + i));
+    if (getenv("ASTRAL_TRACE")) {
+      std::string cls = c.objc_class_name_at(c.mem.read32(self));
+      fprintf(stderr, "[dbg] setTransform %s %08x = [%.2f %.2f %.2f %.2f %.1f %.1f]\n", cls.c_str(), self,
+              c.view_xform[self][0], c.view_xform[self][1], c.view_xform[self][2], c.view_xform[self][3],
+              c.view_xform[self][4], c.view_xform[self][5]);
+    }
+    c.ret(0);
+  };
   F["UIView|transform"] = [](Core& c) {
-    uint32_t d = c.objc_stret_dest;
+    uint32_t d = c.objc_stret_dest, self = c.cpu.r[0];
     if (!d) return;
-    for (int i = 0; i < 6; i++) c.mem.write32(d + i * 4, b32(i == 0 || i == 3 ? 1.0f : 0.0f));
+    const auto& t = c.view_xform[self];
+    for (int i = 0; i < 6; i++) c.mem.write32(d + i * 4, b32(t[(size_t)i]));
   };
   for (const char* n : {"UIView|addSubview:", "UIView|insertSubview:atIndex:", "UIView|insertSubview:aboveSubview:",
                         "UIView|insertSubview:belowSubview:", "UIView|bringSubviewToFront:", "UIView|sendSubviewToBack:",
@@ -229,7 +250,7 @@ void install_uikit_hle(Core& core) {
                         "UIView|setNeedsLayout", "UIView|layoutSubviews", "UIView|layoutIfNeeded", "UIView|drawRect:",
                         "UIView|setAutoresizingMask:", "UIView|setContentMode:", "UIView|setClipsToBounds:",
                         "UIView|setUserInteractionEnabled:", "UIView|setMultipleTouchEnabled:", "UIView|setExclusiveTouch:",
-                        "UIView|setTransform:", "UIView|sizeToFit", "UIView|setContentStretch:", "UIView|setClearsContextBeforeDrawing:"})
+                        "UIView|sizeToFit", "UIView|setContentStretch:", "UIView|setClearsContextBeforeDrawing:"})
     F[n] = [](Core& c) { c.ret(0); };
   F["UIView|addSubview:"] = [](Core& c) {
     uint32_t self = c.cpu.r[0], sub = c.oarg(0);
