@@ -190,6 +190,17 @@ bool Core::run_frame() {
     mem.write32(sound_flag_addr, 1);   // sound engine is up: let the game proceed past loading
     note("\n[dbg] sound flag set at frame " + std::to_string(frames_run));
   }
+  // A notification a stub asked for on this frame (a movie that finished).
+  for (size_t i = 0; i < pending_notifs.size();) {
+    if ((int)frames_run >= pending_notifs[i].frame) {
+      PendingNotif n = pending_notifs[i];
+      pending_notifs.erase(pending_notifs.begin() + i);
+      post_notification(n.name, 0, n.to_all);
+      if (exited) return false;
+    } else {
+      i++;
+    }
+  }
   // Synthetic touches: a press can stay down for many frames, so the game can
   // drag. Each event carries a phase: 0 = down, 1 = move, 2 = up.
   std::vector<TouchEvent> evs;

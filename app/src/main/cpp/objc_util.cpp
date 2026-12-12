@@ -12,9 +12,12 @@
 #include <vector>
 
 #define STB_IMAGE_IMPLEMENTATION
+// PNG only, and from memory only: this file decodes an image the guest asks
+// for and never reads a file itself. STBI_NO_PNG used to sit here too, which
+// left stbi_load_from_memory unable to decode any PNG at all, so every
+// +[UIImage imageWithContentsOfFile:] of a PNG answered nil.
 #define STBI_ONLY_PNG
 #define STBI_NO_STDIO
-#define STBI_NO_PNG
 #include "stb_image.h"
 
 namespace astral {
@@ -192,9 +195,11 @@ uint32_t image_from_file(Core& c, const std::string& gpath) {
   uint32_t w = 0, h = 0;
   std::vector<uint8_t> px;
   bool have = cbi_png_decode(bytes, w, h, px);   // Xcode CgBI PNGs come first
+  if (getenv("ASTRAL_PNGDBG")) c.out("[png] cbi=" + std::to_string((int)have) + " " + std::to_string(w) + "x" + std::to_string(h) + "\n");
   if (!have) {
     int cw = 0, ch = 0, comp = 0;
     unsigned char* p = stbi_load_from_memory(bytes.data(), (int)bytes.size(), &cw, &ch, &comp, 4);
+    if (getenv("ASTRAL_PNGDBG")) c.out("[png] stb=" + std::to_string((int)(p != nullptr)) + " " + std::to_string(cw) + "x" + std::to_string(ch) + "\n");
     if (!p) return 0;
     w = (uint32_t)cw; h = (uint32_t)ch;
     px.assign(p, p + (size_t)w * h * 4);

@@ -29,7 +29,9 @@ uint32_t Core::load_image(const std::string& name) {
 // Layouts are the iPhoneOS 2.x/3.x "ABI 2" (non-fragile) structures.
 // --------------------------------------------------------------------------
 void Core::load_objc_classes() {
-  auto load_method_list = [&](uint32_t p, ObjcClass& cls) {
+  // CLASS_SIDE holds the metaclass list: a +method, not the -method of the
+  // same name. A class that defines both keeps them apart, as the runtime does.
+  auto load_method_list = [&](uint32_t p, ObjcClass& cls, bool class_side) {
     if (!p || p >= 0xFFFF0000u) return;
     uint32_t raw = mem.read32(p), count = mem.read32(p + 4);
     uint32_t entsize = raw & ~3u;          // low 2 bits are method-list flags
@@ -41,7 +43,8 @@ void Core::load_objc_classes() {
       uint32_t imp = mem.read32(e + 8);
       // IMPs of Thumb methods have bit 0 set; keep the bit so dispatch can set
       // the Thumb state and mask it off before jumping.
-      if (!sel.empty() && imp && (imp & ~1u) >= 0x1000u) cls.guest_methods[sel] = imp;
+      if (!sel.empty() && imp && (imp & ~1u) >= 0x1000u)
+        (class_side ? cls.guest_class_methods : cls.guest_methods)[sel] = imp;
     }
   };
 
@@ -71,7 +74,7 @@ void Core::load_objc_classes() {
         cls.super_addr = super;
         cls.metaclass = mem.read32(p);
         cls.instance_size = mem.read32(ro + 8);
-        load_method_list(mem.read32(ro + 20), cls);
+        load_method_list(mem.read32(ro + 20), cls, false);
         // class_ro_t.ivars: ivar_list_t { entsizeAndFlags, count, ivar_t[] }
         uint32_t ivars = mem.read32(ro + 28);
         if (ivars) {
@@ -98,7 +101,7 @@ void Core::load_objc_classes() {
         if (cls.metaclass) {
           // metaclass: same layout; its ro holds the class methods
           uint32_t mro = mem.read32(cls.metaclass + 16);
-          if (mro) load_method_list(mem.read32(mro + 20), cls);
+          if (mro) load_method_list(mem.read32(mro + 20), cls, true);
           objc_class_by_addr[cls.metaclass] = name;
         }
       } else {
@@ -111,8 +114,8 @@ void Core::load_objc_classes() {
         }
         if (target.empty()) continue;
         ObjcClass& cls = objc_classes[target];
-        load_method_list(mem.read32(p + 8), cls);
-        load_method_list(mem.read32(p + 12), cls);
+        load_method_list(mem.read32(p + 8), cls, false);
+        load_method_list(mem.read32(p + 12), cls, true);
       }
     }
   }
@@ -236,7 +239,7 @@ bool Core::objc_responds_to(const std::string& cls, const std::string& sel) {
     if (objc_methods.count(c + "|" + sel)) return true;
     auto gc = objc_classes.find(c);
     if (gc != objc_classes.end()) {
-      if (gc->second.guest_methods.count(sel)) return true;
+      if (gc->second.guest_methods.count(sel) || gc->second.guest_class_methods.count(sel)) return true;
       c = gc->second.super_addr ? objc_class_name_at(gc->second.super_addr) : std::string();
       continue;
     }
@@ -443,8 +446,14 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
     }
     auto gc = objc_classes.find(c);
     if (gc != objc_classes.end()) {
-      auto gm = gc->second.guest_methods.find(sel);
-      if (gm != gc->second.guest_methods.end()) {
+      // A send to a class looks in its +methods first, a send to an object in
+      // its -methods first. The other side is a fallback, so a method the game
+      // defines only once still answers both ways as before.
+      auto& primary = is_class ? gc->second.guest_class_methods : gc->second.guest_methods;
+      auto& other = is_class ? gc->second.guest_methods : gc->second.guest_class_methods;
+      auto gm = primary.find(sel);
+      if (gm == primary.end()) gm = other.find(sel);
+      if (gm != primary.end()) {
         if (cacheable) { MethodHit& h = method_cache_[ckey]; h.kind = MethodHit::kGuest; h.imp = gm->second; h.fn = nullptr; h.name = c + "|" + sel + " (guest)"; }
         hle_calls++;
         recent_calls.push_back(c + "|" + sel + " (guest)");

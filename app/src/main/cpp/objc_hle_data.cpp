@@ -15,6 +15,24 @@
 
 namespace astral {
 
+// Sends a notification to the observers that asked for it. NAME empty means
+// every observer: a player that reports "finished" without a name.
+void Core::post_notification(const std::string& name, uint32_t object, bool to_all) {
+  if (notif_observers.empty()) return;
+  uint32_t note = object;
+  if (!note) {
+    note = objc_new_object("NSNotification", 12);
+    if (!name.empty()) mem.write32(note + 4, nsstring(*this, name));
+  }
+  std::vector<NotifObserver> list = notif_observers;   // a callback may add one
+  for (auto& o : list) {
+    if (!o.observer || o.sel.empty()) continue;
+    if (!to_all && !o.name.empty() && o.name != name) continue;
+    objc_call(o.observer, o.sel, { note });
+    if (exited) return;
+  }
+}
+
 // ---- NSUserDefaults storage: <sandbox>/Library/Preferences/<app>.defaults
 static std::map<std::string, std::string> g_defaults;
 static bool g_defaults_ready = false;
@@ -462,11 +480,56 @@ void install_objc_hle_data(Fwd& F) {
     if (!c.ns_notif_center) c.ns_notif_center = c.objc_new_object("NSNotificationCenter", 8);
     c.ret(c.ns_notif_center);
   };
-  F["NSNotificationCenter|addObserver:selector:name:object:"] = [](Core& c) { c.ret(0); };
+  F["NSNotificationCenter|addObserver:selector:name:object:"] = [](Core& c) {
+    Core::NotifObserver o;
+    o.observer = c.oarg(0);
+    o.sel = c.mem.cstring(c.oarg(1), 200);   // a SEL is its name in guest memory
+    o.name = nsstring_read(c, c.oarg(2));
+    if (o.observer && !o.sel.empty()) c.notif_observers.push_back(o);
+    c.ret(0);
+  };
   F["NSNotificationCenter|removeObserver:"] = [](Core& c) { c.ret(0); };
   F["NSNotificationCenter|removeObserver:name:object:"] = [](Core& c) { c.ret(0); };
   F["NSNotificationCenter|postNotification:"] = [](Core& c) { c.ret(0); };
-  F["NSNotificationCenter|postNotificationName:object:"] = [](Core& c) { c.ret(0); };
+  F["NSNotificationCenter|postNotificationName:object:"] = [](Core& c) {
+    c.post_notification(nsstring_read(c, c.oarg(0)), c.oarg(1), false);
+    c.ret(0);
+  };
+  F["NSNotificationCenter|postNotification:"] = [](Core& c) {
+    c.post_notification(std::string(), c.arg(0), true);
+    c.ret(0);
+  };
+  // ---- NSURL: a path the game passes to a movie player or a file loader
+  F["NSURL|fileURLWithPath:"] = [](Core& c) {
+    uint32_t u = c.objc_new_object("NSURL", 12);
+    c.mem.write32(u + 4, nsstring(c, nsstring_read(c, c.oarg(0))));
+    c.ret(u);
+  };
+  F["NSURL|fileURLWithPath:isDirectory:"] = F["NSURL|fileURLWithPath:"];
+  F["NSURL|URLWithString:"] = F["NSURL|fileURLWithPath:"];
+  F["NSURL|path"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 4)); };
+  F["NSURL|absoluteString"] = F["NSURL|path"];
+  F["NSURL|relativePath"] = F["NSURL|path"];
+  // ---- MPMoviePlayerController: no video decoder here, so play answers at
+  // once with the notification the game waits for. The intro movie then ends
+  // and the game goes on to its menu.
+  F["MPMoviePlayerController|alloc"] = [](Core& c) { c.ret(c.objc_new_object("MPMoviePlayerController", 16)); };
+  for (const char* n : {"MPMoviePlayerController|init", "MPMoviePlayerController|initWithContentURL:",
+                        "MPMoviePlayerController|initWithContentURL:error:"})
+    F[n] = [](Core& c) { c.ret(c.arg(0)); };
+  for (const char* n : {"MPMoviePlayerController|setContentURL:", "MPMoviePlayerController|setMovieControlMode:",
+                        "MPMoviePlayerController|setScalingMode:", "MPMoviePlayerController|setShouldAutoplay:",
+                        "MPMoviePlayerController|setFullscreen:", "MPMoviePlayerController|setFullscreen:animated:",
+                        "MPMoviePlayerController|prepareToPlay", "MPMoviePlayerController|stop",
+                        "MPMoviePlayerController|pause", "MPMoviePlayerController|setControlStyle:",
+                        "MPMoviePlayerController|setUseApplicationAudioSession:", "MPMoviePlayerController|setCurrentPlaybackTime:"})
+    F[n] = [](Core& c) { c.ret(0); };
+  F["MPMoviePlayerController|view"] = [](Core& c) { c.ret(c.objc_new_object("UIView", 32)); };
+  F["MPMoviePlayerController|play"] = [](Core& c) {
+    // Report the finish a few frames later, the way the player would.
+    c.pending_notifs.push_back({(int)c.frames_run + 8, "MPMoviePlayerPlaybackDidFinishNotification", true});
+    c.ret(0);
+  };
   F["NSFileManager|defaultManager"] = [](Core& c) {
     if (!c.ns_file_mgr) c.ns_file_mgr = c.objc_new_object("NSFileManager", 8);
     c.ret(c.ns_file_mgr);

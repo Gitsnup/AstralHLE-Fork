@@ -62,6 +62,14 @@ class Core {
   // run in the same process must not see an object of the first run's heap.
   uint32_t ui_screen_obj = 0;               // -[UIScreen mainScreen]
   uint32_t ns_defaults_obj = 0;             // +[NSUserDefaults standardUserDefaults]
+  // NSNotificationCenter observers, kept so a movie that "finishes" can reach
+  // the game's callback instead of leaving it on a black screen.
+  struct NotifObserver { uint32_t observer = 0; std::string sel, name; };
+  std::vector<NotifObserver> notif_observers;
+  // One notification to post on a later frame: a movie has no decoder here.
+  struct PendingNotif { int frame = 0; std::string name; bool to_all = false; };
+  std::vector<PendingNotif> pending_notifs;
+  void post_notification(const std::string& name, uint32_t object, bool to_all);
   uint32_t localtime_block = 0;             // the tm struct -localtime answers with
   uint32_t sstr_empty_hdr = 0;              // header of the shared empty std::string
   uint32_t ui_error_cell = 0, strerror_text = 0;
@@ -202,7 +210,8 @@ class Core {
     uint32_t metaclass = 0;
     uint32_t super_addr = 0;  // superclass struct address (0 = none / root)
     uint32_t instance_size = 16;
-    std::unordered_map<std::string, uint32_t> guest_methods;  // selector -> IMP (instance + class methods)
+    std::unordered_map<std::string, uint32_t> guest_methods;        // selector -> IMP of a -method
+    std::unordered_map<std::string, uint32_t> guest_class_methods;  // selector -> IMP of a +method
   };
   std::unordered_map<std::string, ObjcClass> objc_classes;       // by class name
   std::unordered_map<uint32_t, std::string> objc_class_by_addr;  // class or metaclass address -> name
