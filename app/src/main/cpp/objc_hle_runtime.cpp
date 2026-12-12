@@ -24,6 +24,11 @@ namespace astral {
 // resumes the frame at the address it saved when it entered the try block.
 static uint32_t sjlj_head = 0;    // innermost registered guest context
 
+// The last exception the guest threw. A run that ends in std::terminate is
+// then reported with the type and the place, not as a write to address 0.
+static std::string g_throw_type;
+static std::string g_throw_from;
+
 static uint32_t eh_uleb(Core& c, uint32_t& p) {
   uint32_t r = 0; int sh = 0;
   for (;;) {
@@ -282,6 +287,9 @@ void install_objc_hle_runtime(Fwd& F) {
   F["___cxa_free_exception"] = [](Core& c) { c.guest_free(c.arg(0)); };
   F["___cxa_throw"] = [](Core& c) {
     uint32_t exc = c.arg(0), type = c.arg(1);
+    g_throw_type.clear();
+    if (type) g_throw_type = c.mem.cstring(c.mem.read32(type + 4), 128);
+    g_throw_from = c.symbol_near(c.cpu.r[14] & ~1u);
     for (uint32_t fc = sjlj_head; fc; fc = c.mem.read32(fc)) {
       uint32_t site = c.mem.read32(fc + 4), lsda = c.mem.read32(fc + 28);
       if (!lsda || site > 4096) continue;
@@ -303,10 +311,27 @@ void install_objc_hle_runtime(Fwd& F) {
     }
     c.request_exit(134, what);
   };
-  F["___cxa_begin_catch"] = [](Core& c) { c.ret(c.arg(0)); };
-  F["___cxa_end_catch"] = [](Core& c) { c.ret(0); };
+  F["___cxa_begin_catch"] = [](Core& c) {
+    if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "CATCH begin exc=%08x from %s\n", c.arg(0), c.symbol_near(c.cpu.r[14] & ~1u).c_str());
+    c.ret(c.arg(0));
+  };
+  F["___cxa_end_catch"] = [](Core& c) {
+    if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "CATCH end from %s\n", c.symbol_near(c.cpu.r[14] & ~1u).c_str());
+    c.ret(0);
+  };
   F["___cxa_rethrow"] = [](Core& c) { c.request_exit(134, "C++ exception rethrown"); };
   F["___cxa_call_unexpected"] = [](Core& c) { c.request_exit(134, "unexpected exception handler reached"); };
+  // An old game calls std::terminate when a C++ exception escapes a handler.
+  // Say which exception and where, instead of walking on into a null write.
+  auto terminate = [](Core& c) {
+    std::string what = "std::terminate called from " + c.symbol_near(c.cpu.r[14] & ~1u);
+    if (!g_throw_type.empty()) what += ", last exception " + g_throw_type + " thrown from " + g_throw_from;
+    c.request_exit(134, what);
+  };
+  F["__ZSt9terminatev"] = terminate;
+  F["_ZSt9terminatev"] = terminate;
+  F["__ZSt10unexpectedv"] = [](Core& c) { c.request_exit(134, "std::unexpected called from " + c.symbol_near(c.cpu.r[14] & ~1u)); };
+  F["___cxa_call_terminate"] = terminate;
   F["___gxx_personality_sj0"] = [](Core& c) { c.ret(0); };
   F["_Unwind_SjLj_Register"] = [](Core& c) {
     c.mem.write32(c.arg(0), sjlj_head);

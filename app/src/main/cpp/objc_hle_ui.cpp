@@ -320,7 +320,9 @@ void install_objc_hle_ui(Fwd& F) {
     // A game can also drive itself from a thread it started, with no timer.
     if (c.ns_timers.empty() && c.threads.empty()) {
       c.stop_after_hle = true;
-      c.stop_reason = "Reached the UIApplication event loop (no timers scheduled)";
+      // The launch may already have stopped the run (an exception, a missing
+      // call). That reason is the useful one, so keep it.
+      if (c.stop_reason.empty()) c.stop_reason = "Reached the UIApplication event loop (no timers scheduled)";
       return;
     }
     if (c.session_mode) {
