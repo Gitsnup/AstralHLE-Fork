@@ -56,13 +56,6 @@ class Core {
   std::string anim_stop_sel;
   uint32_t ns_notif_center = 0, ns_bundle_main = 0, ns_file_mgr = 0;
   uint32_t ns_device = 0, ns_accelerometer = 0;
-  // ---- motion: accelerometer and gyroscope values handed to the game
-  uint32_t accel_delegate = 0;               // UIAccelerometer delegate
-  double accel_interval = 0.1, accel_next = 0;
-  uint32_t motion_manager = 0;               // CMMotionManager the game holds
-  void tick_motion();                        // sends the delegate its next sample
-  void motion_sample(float& ax, float& ay, float& az) const;
-  void gyro_sample(float& gx, float& gy, float& gz) const;
   uint32_t ns_shared_generic = 0;           // stand-in for NSURLCache and the cookie store
   // A thread the game started (NSThread or pthread_create). It gets its own
   // stack and one slice of emulated time per frame, so its own loop shares our
@@ -141,7 +134,6 @@ class Core {
   bool touch_up_pending = false;             // the press ends on the next frame
   int touch_phase = 0;                       // UITouch phase of the current event (1 began, 2 moved, 3 ended)
   uint32_t audio_flag_delay = 15;             // frames to wait after AudioQueueStart before signaling
-  uint64_t audio_clock_ns = 0;                // wall clock of the last sound mix
   // A message resolves once, then the (class, selector) pair is cached, like the
   // method cache a real Objective-C runtime keeps. A cached message is one hash
   // lookup and no string work, which is the main cost in a frame.

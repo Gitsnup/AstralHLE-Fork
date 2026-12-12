@@ -4,7 +4,6 @@
 #include "gles.h"
 #include <algorithm>
 #include <cctype>
-#include <cmath>
 #include <cstdio>
 #include <sys/stat.h>
 #include <cstdlib>
@@ -481,82 +480,8 @@ void install_objc_hle_data(Fwd& F) {
     if (!c.ns_accelerometer) c.ns_accelerometer = c.objc_new_object("UIAccelerometer", 8);
     c.ret(c.ns_accelerometer);
   };
-  F["UIAccelerometer|setUpdateInterval:"] = [](Core& c) {
-    float v = c.oargf(0);
-    if (v > 0.001f) c.accel_interval = v;
-    c.ret(0);
-  };
-  F["UIAccelerometer|setDelegate:"] = [](Core& c) { c.accel_delegate = c.oarg(0); c.ret(0); };
-  F["UIAccelerometer|delegate"] = [](Core& c) { c.ret(c.accel_delegate); };
-  F["UIAccelerometer|updateInterval"] = [](Core& c) { c.ret(c.float_to_bits((float)c.accel_interval)); };
-  F["UIAcceleration|timestamp"] = [](Core& c) { uint64_t b; double t = c.emu_time; memcpy(&b, &t, 8); c.ret64(b); };
-  F["UIAcceleration|x"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 4)); };
-  F["UIAcceleration|y"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 8)); };
-  F["UIAcceleration|z"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 12)); };
-
-  // ---- CoreMotion: accelerometer, gyroscope and device motion
-  F["CMMotionManager|isAccelerometerAvailable"] = [](Core& c) { c.ret(1); };
-  F["CMMotionManager|isGyroAvailable"] = [](Core& c) { c.ret(1); };
-  F["CMMotionManager|isDeviceMotionAvailable"] = [](Core& c) { c.ret(1); };
-  F["CMMotionManager|startAccelerometerUpdates"] = [](Core& c) { c.ret(0); };
-  F["CMMotionManager|startGyroUpdates"] = [](Core& c) { c.ret(0); };
-  F["CMMotionManager|startDeviceMotionUpdates"] = [](Core& c) { c.ret(0); };
-  F["CMMotionManager|stopAccelerometerUpdates"] = [](Core& c) { c.ret(0); };
-  F["CMMotionManager|stopGyroUpdates"] = [](Core& c) { c.ret(0); };
-  F["CMMotionManager|stopDeviceMotionUpdates"] = [](Core& c) { c.ret(0); };
-  F["CMMotionManager|setAccelerometerUpdateInterval:"] = F["UIAccelerometer|setUpdateInterval:"];
-  F["CMMotionManager|setGyroUpdateInterval:"] = F["UIAccelerometer|setUpdateInterval:"];
-  F["CMMotionManager|setDeviceMotionUpdateInterval:"] = F["UIAccelerometer|setUpdateInterval:"];
-  F["CMMotionManager|accelerometerData"] = [](Core& c) {
-    uint32_t o = c.objc_new_object("CMAccelerometerData", 20);
-    float ax, ay, az; c.motion_sample(ax, ay, az);
-    c.mem.write32(o + 4, c.float_to_bits(ax));
-    c.mem.write32(o + 8, c.float_to_bits(ay));
-    c.mem.write32(o + 12, c.float_to_bits(az));
-    c.ret(o);
-  };
-  F["CMMotionManager|gyroData"] = [](Core& c) {
-    uint32_t o = c.objc_new_object("CMGyroData", 20);
-    float gx, gy, gz; c.gyro_sample(gx, gy, gz);
-    c.mem.write32(o + 4, c.float_to_bits(gx));
-    c.mem.write32(o + 8, c.float_to_bits(gy));
-    c.mem.write32(o + 12, c.float_to_bits(gz));
-    c.ret(o);
-  };
-  F["CMMotionManager|deviceMotion"] = [](Core& c) {
-    uint32_t o = c.objc_new_object("CMDeviceMotion", 40);
-    float ax, ay, az; c.motion_sample(ax, ay, az);
-    float gx, gy, gz; c.gyro_sample(gx, gy, gz);
-    c.mem.write32(o + 4, c.float_to_bits(ax));    // gravity.x
-    c.mem.write32(o + 8, c.float_to_bits(ay));    // gravity.y
-    c.mem.write32(o + 12, c.float_to_bits(az));   // gravity.z
-    c.mem.write32(o + 16, 0);                     // userAcceleration.x
-    c.mem.write32(o + 20, 0);
-    c.mem.write32(o + 24, 0);
-    c.mem.write32(o + 28, c.float_to_bits(gx));   // rotationRate.x
-    c.mem.write32(o + 32, c.float_to_bits(gy));
-    c.mem.write32(o + 36, c.float_to_bits(gz));
-    c.ret(o);
-  };
-  F["CMAccelerometerData|acceleration"] = [](Core& c) {
-    uint32_t self = c.cpu.r[0], d = c.objc_stret_dest;
-    if (d) for (int i = 0; i < 3; i++) c.mem.write32(d + i * 4, c.mem.read32(self + 4 + i * 4));
-    c.ret(d);
-  };
-  F["CMGyroData|rotationRate"] = F["CMAccelerometerData|acceleration"];
-  F["CMDeviceMotion|gravity"] = F["CMAccelerometerData|acceleration"];
-  F["CMDeviceMotion|userAcceleration"] = [](Core& c) {
-    uint32_t d = c.objc_stret_dest;
-    if (d) for (int i = 0; i < 3; i++) c.mem.write32(d + i * 4, 0);
-    c.ret(d);
-  };
-  F["CMDeviceMotion|rotationRate"] = [](Core& c) {
-    uint32_t self = c.cpu.r[0], d = c.objc_stret_dest;
-    if (d) for (int i = 0; i < 3; i++) c.mem.write32(d + i * 4, c.mem.read32(self + 28 + i * 4));
-    c.ret(d);
-  };
-  F["CMLogItem|timestamp"] = [](Core& c) { uint64_t b; double t = c.emu_time; memcpy(&b, &t, 8); c.ret64(b); };
-  F["NSObject|timestamp"] = F["CMLogItem|timestamp"];
+  F["UIAccelerometer|setUpdateInterval:"] = [](Core& c) { c.ret(0); };
+  F["UIAccelerometer|setDelegate:"] = [](Core& c) { c.ret(0); };
 
   // ---- NSTimer
   F["NSTimer|scheduledTimerWithTimeInterval:target:selector:userInfo:repeats:"] = [](Core& c) {
@@ -762,121 +687,36 @@ void install_objc_hle_data(Fwd& F) {
   F["_CGImageRetain"] = [](Core& c) { c.ret(c.arg(0)); };
   F["_CGImageGetWidth"] = [](Core& c) { c.ret(c.mem.read32(c.arg(0) + 4)); };
   F["_CGImageGetHeight"] = [](Core& c) { c.ret(c.mem.read32(c.arg(0) + 8)); };
-  // A drawing context keeps a 2D transform at +20 (a, b, c, d, tx, ty). A game
-  // that rotates or flips an image before it uploads it to GL needs this.
-  struct Aff { float a = 1, b = 0, cc = 0, d = 1, tx = 0, ty = 0; };
-  auto get_aff = [](Core& c, uint32_t ctx) {
-    Aff m;
-    m.a = fbits(c.mem.read32(ctx + 20)); m.b = fbits(c.mem.read32(ctx + 24));
-    m.cc = fbits(c.mem.read32(ctx + 28)); m.d = fbits(c.mem.read32(ctx + 32));
-    m.tx = fbits(c.mem.read32(ctx + 36)); m.ty = fbits(c.mem.read32(ctx + 40));
-    return m;
-  };
-  auto set_aff = [](Core& c, uint32_t ctx, const Aff& m) {
-    c.mem.write32(ctx + 20, b32(m.a)); c.mem.write32(ctx + 24, b32(m.b));
-    c.mem.write32(ctx + 28, b32(m.cc)); c.mem.write32(ctx + 32, b32(m.d));
-    c.mem.write32(ctx + 36, b32(m.tx)); c.mem.write32(ctx + 40, b32(m.ty));
-  };
-  auto aff_mul = [](const Aff& m, const Aff& n) {
-    Aff r;
-    r.a = m.a * n.a + m.b * n.cc;
-    r.b = m.a * n.b + m.b * n.d;
-    r.cc = m.cc * n.a + m.d * n.cc;
-    r.d = m.cc * n.b + m.d * n.d;
-    r.tx = m.tx * n.a + m.ty * n.cc + n.tx;
-    r.ty = m.tx * n.b + m.ty * n.d + n.ty;
-    return r;
-  };
-  F["_CGContextTranslateCTM"] = [&](Core& c) {
-    Aff t; t.tx = fbits(c.arg(1)); t.ty = fbits(c.arg(2));
-    set_aff(c, c.arg(0), aff_mul(get_aff(c, c.arg(0)), t));
-    c.ret(0);
-  };
-  F["_CGContextScaleCTM"] = [&](Core& c) {
-    Aff t; t.a = fbits(c.arg(1)); t.d = fbits(c.arg(2));
-    set_aff(c, c.arg(0), aff_mul(get_aff(c, c.arg(0)), t));
-    c.ret(0);
-  };
-  F["_CGContextConcatCTM"] = [&](Core& c) {
-    Aff t;
-    t.a = fbits(c.arg(1)); t.b = fbits(c.arg(2)); t.cc = fbits(c.arg(3));
-    t.d = fbits(c.arg(4)); t.tx = fbits(c.arg(5)); t.ty = fbits(c.arg(6));
-    set_aff(c, c.arg(0), aff_mul(get_aff(c, c.arg(0)), t));
-    c.ret(0);
-  };
-  F["_CGContextRotateCTM"] = [&](Core& c) {
-    float ang = fbits(c.arg(1));
-    Aff t; t.a = cosf(ang); t.b = sinf(ang); t.cc = -sinf(ang); t.d = cosf(ang);
-    set_aff(c, c.arg(0), aff_mul(get_aff(c, c.arg(0)), t));
-    c.ret(0);
-  };
-  F["_CGContextSaveGState"] = [](Core& c) {
-    for (int i = 0; i < 6; i++) c.mem.write32(c.cpu.r[0] + 44 + i * 4, c.mem.read32(c.cpu.r[0] + 20 + i * 4));
-    c.ret(0);
-  };
-  F["_CGContextRestoreGState"] = [](Core& c) {
-    for (int i = 0; i < 6; i++) c.mem.write32(c.cpu.r[0] + 20 + i * 4, c.mem.read32(c.cpu.r[0] + 44 + i * 4));
-    c.ret(0);
-  };
+  F["_CGContextTranslateCTM"] = [](Core& c) { c.ret(0); };
+  F["_CGContextScaleCTM"] = [](Core& c) { c.ret(0); };
+  F["_CGContextConcatCTM"] = [](Core& c) { c.ret(0); };
   F["_CGAffineTransformIdentity"] = [](Core& c) { uint32_t t = c.objc_new_object("CGAffineTransform", 24); for (int i = 0; i < 6; i++) c.mem.write32(t + i * 4, i == 0 || i == 4 ? 0x3f800000 : 0); c.ret(t); };
   F["_CGAffineTransformIsIdentity"] = [](Core& c) { c.ret(1); };
   F["_CGAffineTransformScale"] = [](Core& c) { uint32_t t = c.objc_new_object("CGAffineTransform", 24); for (int i = 0; i < 6; i++) c.mem.write32(t + i * 4, i == 0 || i == 4 ? c.arg(1) : 0); c.ret(t); };
   F["_CGContextSetGrayFillColor"] = [](Core& c) { c.ret(0); };
   F["_CGColorSpaceCreateDeviceGray"] = [](Core& c) { c.ret(c.objc_new_object("CGColorSpace", 8)); };
-  F["_CGBitmapContextCreate"] = [&](Core& c) {
+  F["_CGBitmapContextCreate"] = [](Core& c) {
     // data, width, height, bitsPerComponent, bytesPerRow, colorSpace, bitmapInfo
     // Use the caller's buffer when it passes one: the guest later uploads that
     // same buffer to GL, so drawing into a private one leaves the texture blank.
     uint32_t w = c.arg(1), h = c.arg(2), bpr = c.arg(4), data = c.arg(0);
-    uint32_t o = c.objc_new_object("CGContext", 68);
+    uint32_t o = c.objc_new_object("CGContext", 20);
     uint32_t buf = data ? data : c.guest_alloc(bpr * h);
     c.mem.write32(o + 4, buf); c.mem.write32(o + 8, w); c.mem.write32(o + 12, h); c.mem.write32(o + 16, bpr);
-    set_aff(c, o, Aff());
     c.ret(o);
   };
-  F["_CGContextDrawImage"] = [&](Core& c) {
+  F["_CGContextDrawImage"] = [](Core& c) {
     uint32_t ctx = c.arg(0);
-    // This ABI passes the CGRect words around r1..r3/sp+0 and the image at sp+4.
-    float rx = fbits(c.arg(1)), ry = fbits(c.arg(2)), rw = fbits(c.arg(3)), rh = fbits(c.arg(4));
+    // This ABI passes the CGRect words around r3/sp+0 and the image pointer at sp+4.
     uint32_t img = c.arg(5);
     if (!img) { c.ret(0); return; }
     uint32_t data = c.mem.read32(ctx + 4), bpr = c.mem.read32(ctx + 16);
-    uint32_t cw = c.mem.read32(ctx + 8), ch = c.mem.read32(ctx + 12);
-    if (!data || !bpr || !cw || !ch) { c.ret(0); return; }
-    uint32_t iw = c.mem.read32(img + 4), ih = c.mem.read32(img + 8), src = c.mem.read32(img + 12);
-    if (!iw || !ih || !src) { c.ret(0); return; }
-    Aff m = get_aff(c, ctx);
-    if (getenv("ASTRAL_TEXDUMP"))
-      fprintf(stderr, "CGDrawImage ctx %ux%u rect %.0f,%.0f %.0fx%.0f img %ux%u m=[%.3f %.3f %.3f %.3f %.1f %.1f]\n",
-              cw, ch, rx, ry, rw, rh, iw, ih, m.a, m.b, m.cc, m.d, m.tx, m.ty);
-    // The picture is drawn into rect (rx,ry,rw,rh) and then moved by the
-    // transform. Read the result back one destination pixel at a time.
-    float det = m.a * m.d - m.b * m.cc;
-    if (rw <= 0 || rh <= 0) { rw = (float)iw; rh = (float)ih; }
-    if (fabsf(det) < 1e-6f) det = 1;
-    for (uint32_t py = 0; py < ch; py++) {
-      for (uint32_t px = 0; px < cw; px++) {
-        float dx = (float)px + 0.5f, dy = (float)py + 0.5f;
-        // Inverse of the transform.
-        float ux = (dx - m.tx), uy = (dy - m.ty);
-        float ix = (m.d * ux - m.cc * uy) / det;
-        float iy = (-m.b * ux + m.a * uy) / det;
-        if (ix < rx || iy < ry || ix >= rx + rw || iy >= ry + rh) continue;
-        float sx = (ix - rx) / rw * (float)iw;
-        float sy = (iy - ry) / rh * (float)ih;
-        if (sx < 0 || sy < 0 || sx >= iw || sy >= ih) continue;
-        uint32_t s = c.mem.read32(src + ((uint32_t)sy * iw + (uint32_t)sx) * 4);
-        uint32_t a = (s >> 24) & 0xff;
-        uint32_t daddr = data + py * bpr + px * 4;
-        if (a == 255 || a == 0) { if (a) c.mem.write32(daddr, s); continue; }
-        uint32_t dst = c.mem.read32(daddr);
-        uint32_t ia = 255 - a;
-        uint32_t r2 = ((((s >> 16) & 0xff) * a + ((dst >> 16) & 0xff) * ia) / 255) & 0xff;
-        uint32_t g2 = ((((s >> 8) & 0xff) * a + ((dst >> 8) & 0xff) * ia) / 255) & 0xff;
-        uint32_t b2 = (((s & 0xff) * a + (dst & 0xff) * ia) / 255) & 0xff;
-        c.mem.write32(daddr, 0xff000000u | (r2 << 16) | (g2 << 8) | b2);
-      }
-    }
+    if (!data || !bpr) { c.ret(0); return; }
+    uint32_t w = c.mem.read32(img + 4), h = c.mem.read32(img + 8), src = c.mem.read32(img + 12);
+    if (!w || !h || !src) { c.ret(0); return; }
+    for (uint32_t y = 0; y < h; y++)
+      for (uint32_t x = 0; x < w && x < bpr / 4; x++)
+        c.mem.write32(data + y * bpr + x * 4, c.mem.read32(src + (y * w + x) * 4));
     c.ret(0);
   };
   F["_CGContextSetRGBFillColor"] = [](Core& c) { c.ret(0); };

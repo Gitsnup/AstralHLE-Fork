@@ -44,9 +44,8 @@ void Core::render_ui() {
       ui_blit_fb_w_ = gw; ui_blit_fb_h_ = gh; ui_blit_w_ = ui_fb_w; ui_blit_h_ = ui_fb_h;
     }
     const uint32_t* src = gl_ctx->fb.data();
-    static const bool gl_flip = getenv("ASTRAL_GLFLIP") != nullptr;
     for (uint32_t y = 0; y < ui_fb_h; y++) {
-      const uint32_t* row = src + ui_blit_y_[gl_flip ? ui_fb_h - 1 - y : y];
+      const uint32_t* row = src + ui_blit_y_[y];
       uint32_t* out = dst + (size_t)y * ui_fb_w;
       for (uint32_t x = 0; x < ui_fb_w; x++)
         out[x] = (__builtin_bswap32(row[ui_blit_x_[x]]) >> 8) | 0xFF000000u;   // 0xAARRGGBB -> R,G,B,A bytes

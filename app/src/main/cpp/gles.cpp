@@ -7,8 +7,6 @@
 #include "stb_image_write.h"
 #include <cmath>
 #include <cstring>
-#include <set>
-#include <string>
 
 namespace astral {
 
@@ -273,11 +271,6 @@ static void fill_tri(GlCtx& g, Vtx a, Vtx b, Vtx c, const GlTexture* tex) {
   const bool replace = g.tex_env_mode == 0x2100;
   const bool std_blend = g.blend && g.blend_src == 0x302 && g.blend_dst == 0x303;
   const GlTexture* t = tex;
-  const float* tm = g.texm_used ? g.texm : nullptr;
-  // True for a quarter turn of the world (the off-diagonal terms hold the
-  // rotation). ASTRAL_UVNOROT=1 keeps the plain lookup for comparison.
-  static const bool uv_allow = getenv("ASTRAL_UVNOROT") == nullptr;
-  const bool uv_rotated = uv_allow && fabsf(g.model[0]) < 0.01f && fabsf(g.model[5]) < 0.01f;
   for (int y = y0; y <= y1; y++) {
     float l0 = l0x * (x0 + 0.5f - c.x) + l0y * (y + 0.5f - c.y);
     float l1 = l1x * (x0 + 0.5f - c.x) + l1y * (y + 0.5f - c.y);
@@ -286,10 +279,6 @@ static void fill_tri(GlCtx& g, Vtx a, Vtx b, Vtx c, const GlTexture* tex) {
       float l2 = 1 - l0 - l1;
       if (l0 < -0.001f || l1 < -0.001f || l2 < -0.001f) continue;
       float u = a.u * l0 + b.u * l1 + c.u * l2, v = a.v * l0 + b.v * l1 + c.v * l2;
-      if (tm) {   // the game can move the texture coordinates with a texture matrix
-        float tu = tm[0] * u + tm[4] * v + tm[12], tv = tm[1] * u + tm[5] * v + tm[13];
-        u = tu; v = tv;
-      }
       float cr, cg, cb, ca;
       if (uniform) { cr = fr; cg = fg; cb = fb; ca = fa; }
       else {
@@ -298,11 +287,7 @@ static void fill_tri(GlCtx& g, Vtx a, Vtx b, Vtx c, const GlTexture* tex) {
       }
       uint32_t col = 0xFF000000u;
       if (t) {
-        // A world turned by 90 degrees carries its sprite art with it: the pair
-        // (u,v) then addresses the picture at (1-v, u). Without this the level
-        // icons, the logo and its watermark come out on their side.
-        uint32_t tc = uv_rotated ? sample_fast(*t, 1.0f - v, u, linear, rs, rt)
-                                 : sample_fast(*t, u, v, linear, rs, rt);
+        uint32_t tc = sample_fast(*t, u, v, linear, rs, rt);
         if (replace) {
           col = tc;
         } else {  // GL_MODULATE (default)
@@ -509,21 +494,6 @@ static bool upload_texture(Core& c, GlCtx& g, uint32_t target, uint32_t w, uint3
       t.px.push_back(out);
     }
   }
-  // ASTRAL_TEXDUMP=dir: write the first few textures, to check their layout.
-  if (const char* dir = getenv("ASTRAL_TEXDUMP")) {
-    if (g.cur_tex <= 4 || (g.cur_tex >= 16 && g.cur_tex <= 27)) {
-      std::vector<uint8_t> rgba((size_t)w * h * 4);
-      for (size_t i = 0; i < t.px.size() && i < (size_t)w * h; i++) {
-        uint32_t p = t.px[i];
-        rgba[i * 4] = (p >> 16) & 0xff;
-        rgba[i * 4 + 1] = (p >> 8) & 0xff;
-        rgba[i * 4 + 2] = p & 0xff;
-        rgba[i * 4 + 3] = (p >> 24) & 0xff;
-      }
-      std::string path = std::string(dir) + "/tex" + std::to_string(g.cur_tex) + ".png";
-      stbi_write_png(path.c_str(), (int)w, (int)h, 4, rgba.data(), (int)w * 4);
-    }
-  }
   g.texs[g.cur_tex] = std::move(t);
   return true;
 }
@@ -544,7 +514,6 @@ void install_gl_hle(Core& c) {
   GlCtx& g = *c.gl_ctx;
 
   F["_glMatrixMode"] = [&](Core& c) {
-    if (c.arg(0) == 0x1702) g.texm_used = true;
     g.matrix_mode = c.arg(0); c.ret(0);
   };
   F["_glLoadIdentity"] = [&](Core& c) {
@@ -568,7 +537,6 @@ void install_gl_hle(Core& c) {
   };
   F["_glRotatef"] = [&](Core& c) {
     float deg = bits_to_float(c.arg(0)), x = bits_to_float(c.arg(1)), y = bits_to_float(c.arg(2)), z = bits_to_float(c.arg(3));
-    if (gl_dbg()) fprintf(stderr, "GL rotate %.1f axis %.2f,%.2f,%.2f mode=%x\n", deg, x, y, z, g.matrix_mode);
     float len = sqrtf(x * x + y * y + z * z);
     if (len < 1e-6f) { c.ret(0); return; }
     x /= len; y /= len; z /= len;
@@ -578,9 +546,8 @@ void install_gl_hle(Core& c) {
                    x * z * ic + y * sn, y * z * ic - x * sn, z * z * ic + cs, 0,
                    0, 0, 0, 1};
     float* m = cur_mat(g);
-    float tmp[16];
-    mat_mul(tmp, m, r);          // GL post-multiplies: M = M * R
-    memcpy(m, tmp, 64);
+    mat_mul(g.mvp, r, m);
+    memcpy(m, g.mvp, 64);
     g.mvp_dirty = true; c.ret(0);
   };
   F["_glOrthof"] = [&](Core& c) {
@@ -740,20 +707,6 @@ void install_gl_hle(Core& c) {
       std::vector<Vtx> vs;
       if (gather_vertices(g, c, first, count, vs)) draw_mode(g, mode, vs);
       if (gl_dbg()) fprintf(stderr, "GL draw mode=%d count=%d verts=%zu tex2d=%d ntex=%zu cur=%u\n", mode, count, vs.size(), (int)g.tex2d, g.texs.size(), g.cur_tex);
-      static std::set<uint32_t> seen_tex;
-      if (getenv("ASTRAL_GLVTX") && !vs.empty() && g.cur_tex >= 16 && g.cur_tex <= 27 && seen_tex.insert(g.cur_tex).second) {
-        std::string line = "GLQ cur=" + std::to_string(g.cur_tex) + " n=" + std::to_string(vs.size());
-        for (size_t i = 0; i < vs.size() && i < 4; i++) {
-          char b[96];
-          snprintf(b, sizeof b, " [uv%.2f,%.2f p%.0f,%.0f]", vs[i].u, vs[i].v, vs[i].x, vs[i].y);
-          line += b;
-        }
-        fprintf(stderr, "%s\n", line.c_str());
-      }
-      if (getenv("ASTRAL_GLVTX") && !vs.empty())
-        fprintf(stderr, "GLUV0 tex=(%.2f,%.2f)(%.2f,%.2f) pos=(%.1f,%.1f)(%.1f,%.1f) cur=%u\n",
-                vs[0].u, vs[0].v, vs.size() > 1 ? vs[1].u : 0.0f, vs.size() > 1 ? vs[1].v : 0.0f,
-                vs[0].x, vs[0].y, vs.size() > 1 ? vs[1].x : 0.0f, vs.size() > 1 ? vs[1].y : 0.0f, g.cur_tex);
       g.draw_calls++;
     }
     c.ret(0);

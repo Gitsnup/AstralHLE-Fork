@@ -231,20 +231,6 @@ bool Core::start_session(const std::string& path, uint64_t max_insns) {
 bool Core::step_frame() {
   if (!session_ready || exited) return false;
   bool ok = run_frame();
-  // Sound runs on real time, not on the frame clock. A slow frame must not slow
-  // the music or empty the stream the app is playing.
-  using namespace std::chrono;
-  uint64_t now = (uint64_t)duration_cast<nanoseconds>(steady_clock::now().time_since_epoch()).count();
-  if (!audio_clock_ns) audio_clock_ns = now;
-  double dt = (double)(now - audio_clock_ns) / 1e9;
-  audio_clock_ns = now;
-  if (dt > 0.001 && dt < 0.5) {
-    uint32_t frames = (uint32_t)(dt * (double)AudioEngine::kRate);
-    if (frames) audio.mix(frames);
-  } else if (!dt) {
-    audio.mix(AudioEngine::kRate / frame_hz);
-  }
-  run_audio_callbacks();
   render_ui();
   ui_frames++;
   return ok;
