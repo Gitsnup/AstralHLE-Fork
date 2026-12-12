@@ -142,6 +142,9 @@ class Core {
   uint32_t view_hit_test(uint32_t v, float x, float y);
   void tap_controls(float x, float y);
   uint32_t ui_fb_w = 320, ui_fb_h = 480;
+  // UIInterfaceOrientation the app set, 0 until it does. Games rotate their
+  // picture and their touch mapping from it, so it must read back as set.
+  int ui_status_bar_orientation = 0;
   std::vector<std::string> watch_ivars;           // outlet names sampled every 30 frames
   std::unordered_map<std::string, uint32_t> watch_objs;
   std::unordered_map<std::string, std::vector<std::pair<float, float>>> watch_tracks;

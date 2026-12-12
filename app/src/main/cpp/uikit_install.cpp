@@ -161,8 +161,12 @@ void install_uikit_hle(Core& core) {
     if (!c.ui_screen_obj) c.ui_screen_obj = c.objc_new_object("UIScreen", 8);
     c.ret(c.ui_screen_obj);
   };
-  F["UIScreen|applicationFrame"] = [](Core& c) { write_rect(c, c.objc_stret_dest, 0, 0, 320, 480); };
-  F["UIScreen|bounds"] = [](Core& c) { write_rect(c, c.objc_stret_dest, 0, 0, 320, 480); };
+  // The screen is the size the session composes at, so a game that lays out
+  // from -[UIScreen bounds] gets the space its picture really has.
+  F["UIScreen|applicationFrame"] = [](Core& c) {
+    write_rect(c, c.objc_stret_dest, 0, 0, (float)c.ui_fb_w, (float)c.ui_fb_h);
+  };
+  F["UIScreen|bounds"] = F["UIScreen|applicationFrame"];
   F["UIScreen|scale"] = [](Core& c) { c.ret(b32(1.0f)); };
 
   // ---- UIView geometry and no-op setters

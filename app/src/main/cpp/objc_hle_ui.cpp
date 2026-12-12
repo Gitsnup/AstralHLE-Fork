@@ -460,7 +460,11 @@ void install_objc_hle_ui(Fwd& F) {
     F[n] = [](Core& c) { c.ret(0); };
   F["UIApplication|setStatusBarHidden:animated:"] = [](Core& c) { c.ret(0); };
   F["UIApplication|setStatusBarStyle:"] = [](Core& c) { c.ret(0); };
-  F["UIApplication|setStatusBarOrientation:"] = [](Core& c) { c.ret(0); };
+  F["UIApplication|setStatusBarOrientation:"] = [](Core& c) {
+    c.ui_status_bar_orientation = (int)c.arg(0);
+    c.ret(0);
+  };
+  F["UIApplication|setStatusBarOrientation:animated:"] = F["UIApplication|setStatusBarOrientation:"];
   F["UIApplication|setNetworkActivityIndicatorVisible:"] = [](Core& c) { c.ret(0); };
   F["UIApplication|openURL:"] = [](Core& c) { c.ret(1); };
 
