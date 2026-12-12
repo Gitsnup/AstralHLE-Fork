@@ -130,6 +130,11 @@ Stop Core::pump(uint64_t limit) {
       for (int k = 0; k < 256; k++) fprintf(stderr, " %08x", cpu.ring[(cpu.ringpos + k) & 255] & ~1u);
       fprintf(stderr, "\n");
     }
+    if (s == Stop::Fault && getenv("ASTRAL_FAULTDBG")) {
+      fprintf(stderr, "STACK");
+      for (uint32_t k = 0; k < 40; k++) fprintf(stderr, " %08x", mem.read32(cpu.r[13] + k * 4));
+      fprintf(stderr, "\n");
+    }
     if (s == Stop::Fault && getenv("ASTRAL_FAULTDBG"))
       fprintf(stderr, "FAULT pc=0x%08x addr=0x%08x %s lr=0x%08x sp=0x%08x r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x r4=0x%08x r5=0x%08x r6=0x%08x r7=0x%08x last=%s caller=%s\n",
               cpu.r[15], mem.fault_addr, mem.fault_write ? "write" : "read", cpu.r[14], cpu.r[13],

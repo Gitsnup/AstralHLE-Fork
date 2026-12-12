@@ -13,6 +13,23 @@ namespace astral {
 
 uint32_t g_watch_addr = 0;
 std::string* g_watch_log = nullptr;
+uint32_t g_ww_addr = 0;
+uint32_t g_ww_val = 0;
+const uint32_t* g_ww_pc = nullptr;
+int g_ww_on() { return g_ww_addr || g_ww_val; }
+
+// Print the pc of each write that touches the watched address (or that stores
+// the watched word), once per pc.
+void ww_hit(uint32_t a, uint32_t v, unsigned n) {
+  if (g_ww_addr) { if (a > g_ww_addr || g_ww_addr >= a + n) return; }
+  else if (!g_ww_val || v != g_ww_val) return;
+  static uint32_t seen[48];
+  static int k = 0;
+  uint32_t pc = g_ww_pc ? *g_ww_pc : 0;
+  for (int i = 0; i < k; i++) if (seen[i] == pc) return;
+  if (k < 48) seen[k++] = pc;
+  fprintf(stderr, "WW write 0x%x = 0x%x (%u bytes) pc=0x%x lr=0x%x\n", a, v, n, pc, g_ww_pc ? g_ww_pc[-1] : 0);
+}
 
 Core::Core() {
   cpu.mem = &mem;

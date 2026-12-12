@@ -54,6 +54,14 @@ Stop Cpu::run(uint64_t max) {
       }
     }
   }
+  // ASTRAL_WWATCH=addr: mem.h reports writes to that address with the pc.
+  static bool ww_init = false;
+  if (!ww_init) {
+    ww_init = true;
+    if (const char* w = getenv("ASTRAL_WWATCH")) g_ww_addr = (uint32_t)strtoul(w, nullptr, 16);
+    if (const char* w = getenv("ASTRAL_WVAL")) g_ww_val = (uint32_t)strtoul(w, nullptr, 16);
+  }
+  g_ww_pc = &r[15];
   // A fault stops the run that caused it. Clear the flag here so the next run
   // starts clean: a sticky flag would make every later frame stop after one
   // instruction. run_report still reads the details after the run returns.
