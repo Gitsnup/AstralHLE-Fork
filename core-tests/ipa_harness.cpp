@@ -112,7 +112,8 @@ std::string plist_string(const std::string& text, const std::string& key) {
 bool is_macho(const std::vector<uint8_t>& b) {
   if (b.size() < 28) return false;
   uint32_t magic = le32(b, 0);
-  return magic == 0xfeedface || magic == 0xfeedfacf || magic == 0xcafebabe;
+  // 0xbebafeca is the fat header read little endian: the bytes are big endian.
+  return magic == 0xfeedface || magic == 0xfeedfacf || magic == 0xcafebabe || magic == 0xbebafeca;
 }
 
 }  // namespace

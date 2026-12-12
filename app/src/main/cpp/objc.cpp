@@ -250,6 +250,12 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
     auto it = objc_obj_class.find(self);
     if (it != objc_obj_class.end()) cls = it->second;
   }
+  if (cls.empty() && self) {
+    // An object the guest made itself (a stack object or one from its own
+    // alloc) is not in our table; its class is in its first word.
+    std::string n = objc_class_name_at(mem.read32(self));
+    if (!n.empty()) { cls = n; objc_obj_class[self] = n; }
+  }
   if (cls.empty()) {
     if (force_run) {
       if (objc_missed.size() < 64) objc_missed.push_back("(receiver " + hex(self) + ")|" + sel);

@@ -46,6 +46,11 @@ void install_objc_hle(Core& core) {
     if (it != c.objc_classes.end() && it->second.super_addr) { c.ret(it->second.super_addr); return; }
     if (!name.empty()) c.ret(c.objc_class_addr("NSObject"));
   };
+  F["_NSClassFromString"] = [](Core& c) {
+    uint32_t ns = c.arg(0);
+    std::string name = ns ? c.mem.cstring(c.mem.read32(ns + 4), 200) : std::string();
+    c.ret(name.empty() ? 0 : c.objc_class_addr(name));
+  };
   F["_class_getName"] = [](Core& c) { c.ret(c.alloc_cstr(c.objc_class_name_at(c.arg(0)))); };
 
   // ---- NSString
