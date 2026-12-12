@@ -18,6 +18,7 @@ struct GlTexture {
 struct GlCtx {
   // matrices (column-major, GL order)
   float model[16], proj[16], texm[16];
+  bool texm_used = false;                    // the game set a texture matrix
   int matrix_mode = 0x1700;                  // GL_MODELVIEW
   bool mvp_dirty = true;
   float mvp[16];

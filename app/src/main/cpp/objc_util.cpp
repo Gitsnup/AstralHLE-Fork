@@ -211,12 +211,14 @@ uint32_t image_from_file(Core& c, const std::string& gpath) {
 
 // CGContext objects: isa+0, data+4, width+8, height+12, bytesPerRow+16
 uint32_t cg_context(Core& c, uint32_t data, uint32_t w, uint32_t h, uint32_t bpr) {
-  uint32_t obj = c.objc_new_object("CGContext", 20);
+  uint32_t obj = c.objc_new_object("CGContext", 68);
   if (!data) { data = c.guest_alloc(std::max<uint32_t>(bpr * h, 4)); c.mem.fill(data, 0, bpr * h); }
   c.mem.write32(obj + 4, data);
   c.mem.write32(obj + 8, w);
   c.mem.write32(obj + 12, h);
   c.mem.write32(obj + 16, bpr);
+  // Identity transform at +20 (a, b, c, d, tx, ty), used by CGContextDrawImage.
+  for (int i = 0; i < 6; i++) c.mem.write32(obj + 20 + i * 4, (i == 0 || i == 4) ? 0x3f800000u : 0);
   return obj;
 }
 

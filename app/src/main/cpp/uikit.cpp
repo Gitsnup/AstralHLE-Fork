@@ -8,6 +8,8 @@
 #include "gles.h"
 #include "stb_image_write.h"
 #include <algorithm>
+#include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <string>
 #include <vector>
@@ -47,11 +49,12 @@ uint32_t nsdata(Core& c, const std::vector<uint8_t>& bytes) {
   return o;
 }
 uint32_t cg_context(Core& c, uint32_t w, uint32_t h) {
-  uint32_t o = c.objc_new_object("CGContext", 20);
+  uint32_t o = c.objc_new_object("CGContext", 68);
   uint32_t buf = c.guest_alloc(w * h * 4);
   c.mem.fill(buf, 0, w * h * 4);
   c.mem.write32(o + 4, buf); c.mem.write32(o + 8, w);
   c.mem.write32(o + 12, h); c.mem.write32(o + 16, w * 4);
+  for (int i = 0; i < 6; i++) c.mem.write32(o + 20 + i * 4, (i == 0 || i == 4) ? 0x3f800000u : 0);
   return o;
 }
 
@@ -187,6 +190,11 @@ uint32_t Core::view_hit_test(uint32_t v, float x, float y) {
 // A tap on a control runs the actions stored by -addTarget:action:forControlEvents:.
 void Core::tap_controls(float x, float y) {
   uint32_t hit = ui_window ? view_hit_test(ui_window, x, y) : 0;
+  if (getenv("ASTRAL_UITAPDBG")) {
+    std::string cls = hit ? objc_class_name_at(mem.read32(hit)) : std::string();
+    if (cls.empty() && hit) { auto it = objc_obj_class.find(hit); if (it != objc_obj_class.end()) cls = it->second; }
+    fprintf(stderr, "TAP %.0f,%.0f -> %s %08x (controls %zu)\n", x, y, cls.c_str(), hit, control_targets.size());
+  }
   for (int hop = 0; hop < 8 && hit; hop++) {
     auto it = control_targets.find(hit);
     if (it != control_targets.end()) {

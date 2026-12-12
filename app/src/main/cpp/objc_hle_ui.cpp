@@ -3,6 +3,7 @@
 #include "objc_internal.h"
 #include "gles.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -103,6 +104,40 @@ bool Core::thread_tick() {
   return true;
 }
 
+// The motion the device reports. A gentle tilt keeps a game that uses the
+// accelerometer alive; the values change with emulated time.
+void Core::motion_sample(float& ax, float& ay, float& az) const {
+  double t = emu_time;
+  ax = (float)(0.25 * std::sin(t * 0.50));
+  ay = (float)(-0.90 + 0.08 * std::sin(t * 0.37));
+  az = (float)(0.15 * std::cos(t * 0.21));
+}
+
+void Core::gyro_sample(float& gx, float& gy, float& gz) const {
+  double t = emu_time;
+  gx = (float)(0.20 * std::sin(t * 0.70));
+  gy = (float)(0.15 * std::cos(t * 0.50));
+  gz = (float)(0.05 * std::sin(t * 0.30));
+}
+
+// UIAccelerometer calls its delegate at the interval the game asked for.
+void Core::tick_motion() {
+  if (!accel_delegate) return;
+  if (emu_time + 1e-9 < accel_next) return;
+  accel_next = emu_time + (accel_interval > 0.001 ? accel_interval : 0.1);
+  uint32_t a = objc_new_object("UIAcceleration", 16);
+  float x, y, z;
+  motion_sample(x, y, z);
+  mem.write32(a + 4, float_to_bits(x));
+  mem.write32(a + 8, float_to_bits(y));
+  mem.write32(a + 12, float_to_bits(z));
+  objc_call(accel_delegate, "accelerometer:didAccelerate:", { a });
+  if (getenv("ASTRAL_TRACE")) {
+    static int n = 0;
+    if (n++ < 4) fprintf(stderr, "accel sample x=%.2f y=%.2f z=%.2f -> %08x\n", x, y, z, accel_delegate);
+  }
+}
+
 // One event-loop frame: fire the scheduled timers, then deliver touches and
 // sample the watched outlets. The same body runs in the report (a fixed number
 // of frames) and in a live session (one frame per call from the app).
@@ -111,10 +146,11 @@ bool Core::run_frame() {
   // lines, and a long session must not grow the log without limit.
   const size_t kLogCap = 512u * 1024u;
   auto note = [&](const std::string& s) { if (log.size() < kLogCap) log += s; };
-  // One frame of the clock, one frame of sound. The guest never waits for the
-  // device; the app drains the mixed stream from its own thread.
-  if (frame_hz) audio.mix(AudioEngine::kRate / frame_hz);
+  // The report path has no wall clock to follow, so mix one frame of sound per
+  // frame. A live session mixes by elapsed time in step_frame().
+  if (!live_session() && frame_hz) audio.mix(AudioEngine::kRate / frame_hz);
   run_audio_callbacks();
+  tick_motion();
   std::vector<uint32_t> timers = ns_timers;
   std::vector<uint32_t> keep;
   // One frame is one 1/frame_hz step of emulated time. A timer fires only when
