@@ -63,6 +63,7 @@ class Core {
     uint32_t regs[16] = {};
     bool thumb = false, ready = false, finished = false;
     uint32_t stack = 0;                    // base of the stack we gave it
+    uint32_t tag = 0;                      // selector, when the loop was posted to us
   };
   std::vector<GuestThread> threads;
   uint32_t thread_slice = 300000;          // instructions a thread may run per frame
@@ -74,7 +75,7 @@ class Core {
   // Calls a thread posted to the main thread; they run at the top of a frame.
   struct MainCall { uint32_t target, sel, arg; };
   std::vector<MainCall> main_queue;
-  void start_guest_thread(uint32_t receiver, uint32_t sel, uint32_t arg);
+  void start_guest_thread(uint32_t receiver, uint32_t sel, uint32_t arg, uint32_t tag = 0);
   void start_guest_function(uint32_t fn, uint32_t arg);
   bool thread_tick();                      // one slice of every ready thread
   std::vector<uint32_t> ns_timers;           // scheduled NSTimer objects

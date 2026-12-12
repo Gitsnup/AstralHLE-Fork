@@ -352,15 +352,16 @@ void install_hle(Core& core) {
   F["_pthread_self"] = [](Core& c) { c.ret(0x1000); };
   // A thread that waits or yields gives the rest of the frame back to us, so
   // its loop advances one step per frame instead of spinning at host speed.
-  auto yield_fn = [](Core& c) {
-    if (c.thread_running) { c.thread_yield = true; c.stop_after_hle = true; }
-    c.ret(0);
-  };
+  // A wait does not end the thread's slice: the slice itself is the bound, and
+  // ending it on every wait starves a thread that polls.
+  auto yield_fn = [](Core& c) { c.ret(0); };
   F["_sched_yield"] = yield_fn;
   F["_usleep"] = yield_fn;
   F["_sleep"] = yield_fn;
   F["_nanosleep"] = yield_fn;
   F["_glFinish"] = yield_fn;
+  F["_NSSetUncaughtExceptionHandler"] = [](Core& c) { c.ret(0); };
+  F["_NSGetUncaughtExceptionHandler"] = [](Core& c) { c.ret(0); };
   F["___error"] = [](Core& c) { static uint32_t cell = 0; if (!cell) cell = c.guest_alloc(4); c.ret(cell); };
   F["_strerror"] = [](Core& c) { static uint32_t s = 0; if (!s) s = c.alloc_cstr("error"); c.ret(s); };
   F["_sysconf"] = [](Core& c) { uint32_t n = c.arg(0); c.ret(n == 29 ? 4096 : (n == 57 || n == 58) ? 1 : 0xFFFFFFFFu); };

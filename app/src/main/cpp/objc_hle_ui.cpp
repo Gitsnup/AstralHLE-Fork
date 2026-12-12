@@ -19,10 +19,11 @@ static std::string g_watch_buf;   // separate buffer for the state-write watch (
 // main thread only handles UIKit. We give that thread its own guest stack and
 // run a slice of it on every frame, which is how a real run loop gives every
 // thread a turn.
-void Core::start_guest_thread(uint32_t receiver, uint32_t sel, uint32_t arg) {
+void Core::start_guest_thread(uint32_t receiver, uint32_t sel, uint32_t arg, uint32_t tag) {
   if (!receiver || !sel) return;
   const uint32_t kStack = 512u * 1024u;
   GuestThread th;
+  th.tag = tag;
   th.stack = guest_alloc(kStack);
   if (!th.stack) { log += "\n[dbg] thread stack allocation failed"; return; }
   Cpu saved = cpu;
@@ -115,19 +116,21 @@ bool Core::run_frame() {
   // One frame is one 1/frame_hz step of emulated time. A timer fires only when
   // its own interval has passed, so every game keeps the speed it was made for.
   emu_time += 1.0 / (frame_hz ? frame_hz : 60);
-  if (!thread_tick()) return false;
-  // Work that a thread handed to the main thread runs here, once per frame.
-  if (!main_queue.empty()) {
+  // A thread that waits for the main thread must see that work in the same
+  // frame, or it only ever spins: two passes at most, so a frame stays short.
+  for (int pass = 0; pass < 2; pass++) {
+    if (!thread_tick()) return false;
+    if (main_queue.empty()) break;
+    // Work that a thread handed to the main thread runs here.
     std::vector<MainCall> q;
     q.swap(main_queue);
     frame_call = true;
-    nested_cap = 40000000;                 // a posted loop gives the frame back
     for (auto& mc : q) {
       objc_call(mc.target, mem.cstring(mc.sel, 120), { mc.arg });
       if (exited) break;
     }
     frame_call = false;
-    nested_cap = 0;
+    if (exited) break;
   }
   for (uint32_t t : timers) {
     uint32_t target = mem.read32(t + 8);
@@ -337,11 +340,20 @@ void install_objc_hle_ui(Fwd& F) {
     c.ret(0);
   };
   F["NSObject|performSelectorOnMainThread:withObject:waitUntilDone:"] = [](Core& c) {
-    c.main_queue.push_back({ c.cpu.r[0], c.oarg(0), c.oarg(1) });
+    // A game posts its main loop this way from its engine thread. Run it as its
+    // own guest thread, so it can give the frame back when it presents, and
+    // drop a repeat while that loop is already running.
+    const uint32_t target = c.cpu.r[0], sel = c.oarg(0), arg = c.oarg(1);
+    // One step of the game's loop per frame: a post that is already waiting is
+    // dropped, so a fast engine loop cannot pile up work.
+    for (auto& mc : c.main_queue)
+      if (mc.sel == sel) { c.ret(0); return; }
+    c.main_queue.push_back({ target, sel, arg });
     c.ret(0);
   };
   F["NSObject|performSelectorOnMainThread:withObject:waitUntilDone:modes:"] = F["NSObject|performSelectorOnMainThread:withObject:waitUntilDone:"];
-  F["NSThread|isMainThread"] = [](Core& c) { c.ret(0); };
+  // The frame loop is the main thread; a guest thread we started is not.
+  F["NSThread|isMainThread"] = [](Core& c) { c.ret(c.thread_running ? 0 : 1); };
   F["NSThread|isMultiThreaded"] = [](Core& c) { c.ret(1); };
   F["NSThread|currentThread"] = [](Core& c) { c.ret(0); };
   F["NSThread|sleepForTimeInterval:"] = [](Core& c) { c.ret(0); };   // the slice paces it
@@ -405,8 +417,10 @@ void install_objc_hle_ui(Fwd& F) {
   // here gives the frame back to us, so it runs at the pace of the game, not
   // as fast as the host can go.
   F["EAGLContext|presentRenderbuffer:"] = [](Core& c) {
+    // A thread that presents gives the rest of its slice back. A call the frame
+    // loop runs for a thread must run to its end: cutting it there would leave
+    // the game's own method half done and its stack frame abandoned.
     if (c.thread_running) { c.thread_yield = true; c.stop_after_hle = true; }
-    else if (c.frame_call) c.stop_after_hle = true;   // one presented frame ends this frame's call
     c.ret(1);
   };
 

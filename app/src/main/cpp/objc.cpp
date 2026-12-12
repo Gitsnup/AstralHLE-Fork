@@ -55,6 +55,11 @@ void Core::load_objc_classes() {
       if (classes) {
         // class_t: isa(+0) super(+4) cache(+8) vtable(+12) ro(+16)
         uint32_t super = mem.read32(p + 4);
+        // The superclass field can be a classref: a slot that holds the class.
+        if (super && mem.mapped(super) && objc_class_name_at(super).empty()) {
+          uint32_t target = mem.read32(super);
+          if (target && target != super && !objc_class_name_at(target).empty()) super = target;
+        }
         uint32_t ro = mem.read32(p + 16);
         if (!ro) continue;
         // class_ro_t: flags(+0) instanceStart(+4) instanceSize(+8) layout(+12) name(+16) methods(+20)
@@ -214,9 +219,7 @@ bool Core::objc_responds_to(const std::string& cls, const std::string& sel) {
 int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   // A game sometimes hands objc_msgSend a pointer to the object instead of the
   // object (a C++ reference to an id, or a struct that starts with the object).
-  // Follow that pointer while it leads to a class we know. A super send reads
-  // its receiver from an objc_super struct, and that field can be such a slot
-  // too, so this runs for super sends as well.
+  // Follow that pointer while it leads to a class we know.
   bool followed = false;
   for (int hop = 0; hop < 2 && self; hop++) {
     if (!mem.mapped(self)) break;
@@ -230,9 +233,8 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
     self = isa;
     followed = true;
   }
-  // A super send starts its lookup at the class the caller named. When the
-  // receiver came from such a slot, that class is not the real one, so start
-  // from the superclass of the object we found instead.
+  // A super send starts at the class the caller named; when the receiver came
+  // from such a slot, that class is not the real one.
   if (followed && super_start) super_start = objc_superclass(mem.read32(self));
   // Fast path: a message that was resolved before costs one hash lookup. The
   // selector string and the class-chain walk only run the first time.
@@ -305,7 +307,13 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   if (cls.empty()) {
     if (force_run) {
       if (objc_missed.size() < 64) objc_missed.push_back("(receiver " + hex(self) + ")|" + sel);
-      if (getenv("ASTRAL_MSGS")) fprintf(stderr, "UNK self=%08x isa=%08x sel=%s\n", self, mem.read32(self), sel.c_str());
+      if (getenv("ASTRAL_MSGS")) {
+        uint32_t a = mem.read32(self), b = mem.mapped(a) ? mem.read32(a) : 0;
+        uint32_t r0 = cpu.r[0];
+        fprintf(stderr, "UNK import=%s r0=%08x s0=%08x s1=%08x s2=%08x | self=%08x isa=%08x i0=%08x i1=%08x caller=%08x %s sel=%s\n", msg_import.c_str(), r0,
+                mem.read32(r0), mem.read32(r0 + 4), mem.read32(r0 + 8), self, a, b,
+                mem.mapped(a + 4) ? mem.read32(a + 4) : 0, cpu.r[14], symbol_near(cpu.r[14]).c_str(), sel.c_str());
+      }
       cpu.r[0] = 0;
       return 1;
     }

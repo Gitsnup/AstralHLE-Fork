@@ -43,6 +43,11 @@ bool Core::dispatch_trap() {
     else if (stret)   { self = cpu.r[1]; sel = cpu.r[2]; objc_stret_dest = cpu.r[0]; }
     else if (sup)     { self = mem.read32(cpu.r[0]); sel = cpu.r[1]; start = mem.read32(cpu.r[0] + 4); }
     else              { self = cpu.r[0]; sel = cpu.r[1]; }
+    // The super_class field can be a classref: a slot that holds the class.
+    if (start && objc_class_name_at(start).empty()) {
+      uint32_t inner = mem.read32(start);
+      if (!objc_class_name_at(inner).empty()) start = inner;
+    }
     // objc_msgSendSuper2 passes the receiver's own class; lookup starts at its superclass.
     if (super2 && start) start = objc_superclass(start);
     if (env_trace && objc_trace.size() < 3000) objc_trace.push_back("sel:" + mem.cstring(sel, 80));
