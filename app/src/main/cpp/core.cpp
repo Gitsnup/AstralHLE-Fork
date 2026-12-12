@@ -268,6 +268,17 @@ bool Core::load_file(const std::string& path) {
   log += "Image: " + image + " (file " + std::to_string(f.size()) + " bytes)\n";
   mem.map(0xFFFF4000u, 0x1000);   // commpage
   file_bytes_ = f;
+  // ASTRAL_NOEHTAB zeroes the exception tables in memory. It reproduces a run
+  // whose read-only data did not arrive, as a report from a phone showed.
+  if (getenv("ASTRAL_NOEHTAB")) {
+    size_t zeroed = 0;
+    for (auto& s : info.secs) {
+      if (s.name != "__gcc_except_tab" || !s.size) continue;
+      mem.fill(s.addr, 0, s.size);
+      zeroed += s.size;
+    }
+    log += "Exception tables zeroed in memory: " + std::to_string(zeroed) + " bytes\n";
+  }
   // iOS starts from the nib named in Info.plist (NSMainNibFile). Read it here so the
   // core knows which screen comes first, in the app and in the harness.
   if (main_nib.empty()) {
@@ -292,6 +303,20 @@ bool Core::load_file(const std::string& path) {
   // per-game boot overrides (Touch & Go): force the loading state machine to run
   if (sound_flag_addr && mem.mapped(sound_flag_addr)) mem.write32(sound_flag_addr, 0);
   return true;
+}
+
+// Reads bytes of a loaded section from the file image, so a table that guest
+// memory has lost can still be read. VA -> section -> file offset.
+bool Core::image_read(uint32_t va, uint32_t n, void* out) {
+  for (auto& s : info.secs) {
+    if (s.type() == 1 || !s.size) continue;      // zero-fill sections have no bytes
+    if (va < s.addr || (uint64_t)va + n > (uint64_t)s.addr + s.size) continue;
+    size_t off = (size_t)info.slice_off + s.offset + (va - s.addr);
+    if (off + n > file_bytes_.size()) return false;
+    memcpy(out, file_bytes_.data() + off, n);
+    return true;
+  }
+  return false;
 }
 
 std::string Core::symbol_near(uint32_t addr) {

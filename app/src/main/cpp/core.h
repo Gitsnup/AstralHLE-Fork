@@ -76,6 +76,11 @@ class Core {
   std::map<uint32_t, uint32_t> sjlj_heads;
   std::string throw_type, throw_from;
   std::string eh_reason;   // why the last setjmp frame was rejected (report)
+  bool eh_from_image = false;   // read the exception table from the file image
+  // Bytes of a read-only section, from the file the image was loaded from. The
+  // exception tables are link-time data: if guest memory lost them, they are
+  // still known from the file.
+  bool image_read(uint32_t va, uint32_t n, void* out);
   // A thread the game started (NSThread or pthread_create). It gets its own
   // stack and one slice of emulated time per frame, so its own loop shares our
   // frame loop instead of blocking it.

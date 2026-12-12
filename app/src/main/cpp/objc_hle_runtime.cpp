@@ -32,10 +32,25 @@ namespace astral {
 // The last exception the guest threw. A run that ends in std::terminate is
 // then reported with the type and the place, not as a write to address 0.
 
+// The exception table and the type table are link-time data. When guest memory
+// has lost that data (a segment that did not arrive), the same bytes are still
+// in the file image, so the handler of a throw is still known.
+static uint8_t eh_r8(Core& c, uint32_t a) {
+  if (c.eh_from_image) { uint8_t v = 0; if (c.image_read(a, 1, &v)) return v; }
+  return c.mem.read8(a);
+}
+static uint16_t eh_r16(Core& c, uint32_t a) {
+  if (c.eh_from_image) { uint16_t v = 0; if (c.image_read(a, 2, &v)) return v; }
+  return c.mem.read16(a);
+}
+static uint32_t eh_r32(Core& c, uint32_t a) {
+  if (c.eh_from_image) { uint32_t v = 0; if (c.image_read(a, 4, &v)) return v; }
+  return c.mem.read32(a);
+}
 static uint32_t eh_uleb(Core& c, uint32_t& p) {
   uint32_t r = 0; int sh = 0;
   for (;;) {
-    uint8_t b = c.mem.read8(p++);
+    uint8_t b = eh_r8(c, p++);
     r |= (uint32_t)(b & 0x7f) << sh;
     if (!(b & 0x80)) return r;
     sh += 7;
@@ -43,25 +58,40 @@ static uint32_t eh_uleb(Core& c, uint32_t& p) {
 }
 static int32_t eh_sleb(Core& c, uint32_t& p) {
   int32_t r = 0; int sh = 0; uint8_t b;
-  do { b = c.mem.read8(p++); r |= (int32_t)(b & 0x7f) << sh; sh += 7; } while (b & 0x80);
+  do { b = eh_r8(c, p++); r |= (int32_t)(b & 0x7f) << sh; sh += 7; } while (b & 0x80);
   return r;
 }
 // One DW_EH_PE encoded value; FIELD is the address it is stored at.
 static uint32_t eh_value(Core& c, uint8_t enc, uint32_t& p, uint32_t field) {
   uint32_t v = 0;
   switch (enc & 0x0f) {
-    case 0x00: v = c.mem.read32(p); p += 4; break;
+    case 0x00: v = eh_r32(c, p); p += 4; break;
     case 0x01: v = eh_uleb(c, p); break;
-    case 0x02: v = c.mem.read16(p); p += 2; break;
-    case 0x03: v = c.mem.read32(p); p += 4; break;
+    case 0x02: v = eh_r16(c, p); p += 2; break;
+    case 0x03: v = eh_r32(c, p); p += 4; break;
     case 0x09: v = (uint32_t)eh_sleb(c, p); break;
-    case 0x0a: v = (uint32_t)(int32_t)(int16_t)c.mem.read16(p); p += 2; break;
-    case 0x0b: v = c.mem.read32(p); p += 4; break;
+    case 0x0a: v = (uint32_t)(int32_t)(int16_t)eh_r16(c, p); p += 2; break;
+    case 0x0b: v = eh_r32(c, p); p += 4; break;
     default: return 0;
   }
   if ((enc & 0x70) == 0x10) v += field;      // pcrel
-  if (enc & 0x80) v = v ? c.mem.read32(v) : 0;  // indirect
+  if (enc & 0x80) v = v ? eh_r32(c, v) : 0;  // indirect
   return v;
+}
+// The class name of a typeinfo object: through guest memory, or through the
+// file image when memory has lost the read-only data.
+static std::string eh_type_name(Core& c, uint32_t ti) {
+  if (!ti) return std::string();
+  uint32_t p = eh_r32(c, ti + 4);
+  std::string s = c.mem.cstring(p, 200);
+  if (!s.empty() || !c.eh_from_image) return s;
+  std::string out;
+  for (uint32_t i = 0; i < 200; i++) {
+    char ch = 0;
+    if (!c.image_read(p + i, 1, &ch) || !ch) break;
+    out.push_back(ch);
+  }
+  return out;
 }
 // One frame of the setjmp exception chain, read the way libstdc++ reads it.
 // SITE is the call-site number the frame stored before its last call. The
@@ -74,12 +104,12 @@ static bool eh_frame_handler(Core& c, uint32_t lsda, int32_t site, uint32_t type
   c.eh_reason.clear();
   if (site <= 0) { c.eh_reason = "no call site"; return false; }   // -1 means no action, 0 means terminate
   uint32_t p = lsda;
-  uint8_t lp_enc = c.mem.read8(p++);
+  uint8_t lp_enc = eh_r8(c, p++);
   if (lp_enc != 0xff) eh_value(c, lp_enc, p, lsda);
-  uint8_t tt_enc = c.mem.read8(p++);
+  uint8_t tt_enc = eh_r8(c, p++);
   uint32_t tt_slot = 0;
   if (tt_enc != 0xff) { uint32_t off = eh_uleb(c, p); tt_slot = p + off; }
-  c.mem.read8(p++);                         // call-site encoding
+  eh_r8(c, p++);                            // call-site encoding
   uint32_t action_table = p + eh_uleb(c, p);
   uint32_t cs_lp = 0, cs_action = 0;
   for (int32_t i = 0; i < site; i++) {
@@ -107,7 +137,7 @@ static bool eh_frame_handler(Core& c, uint32_t lsda, int32_t site, uint32_t type
       if (!match && type) {
         // The same class in another file has a different typeinfo pointer but
         // the same name, so compare the names.
-        caught = c.mem.cstring(c.mem.read32(ti + 4), 200);
+        caught = eh_type_name(c, ti);
         std::string b = c.mem.cstring(c.mem.read32(type + 4), 200);
         match = !caught.empty() && caught == b;
         if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "    catch %s vs %s -> %d\n", caught.c_str(), b.c_str(), (int)match);
@@ -328,7 +358,16 @@ void install_objc_hle_runtime(Fwd& F) {
       if (getenv("ASTRAL_EHDBG")) fprintf(stderr, "EH fc=%08x site=%d lsda=%08x\n", fc, site, lsda);
       uint32_t pad = 0, value = 0;
       c.eh_reason.clear();
-      if (!eh_frame_handler(c, lsda, site, type, pad, value)) {
+      bool caught_here = eh_frame_handler(c, lsda, site, type, pad, value);
+      if (!caught_here) {
+        // The table is link-time data. When guest memory has lost it, read the
+        // same table from the file image before giving up on this frame.
+        c.eh_from_image = true;
+        c.eh_reason.clear();
+        caught_here = eh_frame_handler(c, lsda, site, type, pad, value);
+        c.eh_from_image = false;
+      }
+      if (!caught_here) {
         // The header words say whether the table was even readable.
         char b[200];
         snprintf(b, sizeof b, "\n[cxa]   fc=%08x site=%d lsda=%08x [%08x %08x %08x] %s", fc, site, lsda,
