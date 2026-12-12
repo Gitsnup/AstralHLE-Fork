@@ -89,7 +89,7 @@ Java_com_astralhle_app_AstralCore_sessionStep(JNIEnv*, jclass) {
   if (!g_session) return JNI_FALSE;
   try {
     bool ok = g_session->step_frame();
-    if (ok && g_session->frames_run % 60 == 0) {
+    if (ok && g_session->frames_run % 10 == 0) {
       const std::string& log = g_session->log;
       astral::crash_trail_beat(g_session->frames_run, log);
     }
@@ -134,6 +134,9 @@ Java_com_astralhle_app_AstralCore_sessionTouch(JNIEnv*, jclass, jfloat x, jfloat
   if (phase == 0) g_session->post_touch_down((float)x, (float)y);
   else if (phase == 1) g_session->post_touch_move((float)x, (float)y);
   else g_session->post_touch_up((float)x, (float)y);
+  // A crash can happen in the frame that takes the tap, so mark the trail now.
+  astral::crash_trail_beat(g_session->frames_run, g_session->log + "\n[trail] touch " +
+                           std::to_string((int)x) + "," + std::to_string((int)y) + " phase " + std::to_string((int)phase));
 }
 
 // ---- sound: the app drains the mixed stream into an AudioTrack.
