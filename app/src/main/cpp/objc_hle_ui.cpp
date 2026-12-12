@@ -120,10 +120,14 @@ bool Core::run_frame() {
   if (!main_queue.empty()) {
     std::vector<MainCall> q;
     q.swap(main_queue);
+    frame_call = true;
+    nested_cap = 4000000;                 // a posted loop gives the frame back
     for (auto& mc : q) {
       objc_call(mc.target, mem.cstring(mc.sel, 120), { mc.arg });
       if (exited) break;
     }
+    frame_call = false;
+    nested_cap = 0;
   }
   for (uint32_t t : timers) {
     uint32_t target = mem.read32(t + 8);
@@ -402,6 +406,7 @@ void install_objc_hle_ui(Fwd& F) {
   // as fast as the host can go.
   F["EAGLContext|presentRenderbuffer:"] = [](Core& c) {
     if (c.thread_running) { c.thread_yield = true; c.stop_after_hle = true; }
+    else if (c.frame_call) c.stop_after_hle = true;   // one presented frame ends this frame's call
     c.ret(1);
   };
 

@@ -203,6 +203,12 @@ void install_objc_hle_runtime(Fwd& F) {
   };
   F["_Unwind_SjLj_Raise_Exception"] = [](Core& c) { c.request_exit(134, "unhandled SjLj exception"); };
   F["_Unwind_SjLj_Resume"] = [](Core& c) { c.request_exit(134, "unhandled SjLj exception (resume)"); };
+  F["___floatdisf"] = [](Core& c) {   // double in r0:r1 -> float in r0
+    uint64_t bits = ((uint64_t)c.cpu.r[1] << 32) | c.cpu.r[0];
+    double d;
+    memcpy(&d, &bits, sizeof d);
+    c.ret(c.float_to_bits((float)d));
+  };
   // ARM integer division helpers (__aeabi style, Apple names)
   F["___divsi3"] = [](Core& c) {
     int32_t a = (int32_t)c.arg(0), b = (int32_t)c.arg(1);

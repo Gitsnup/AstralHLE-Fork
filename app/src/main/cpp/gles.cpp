@@ -513,6 +513,12 @@ void install_gl_hle(Core& c) {
     memcpy(cm, g.mvp, 64);
     g.mvp_dirty = true; c.ret(0);
   };
+  F["_glLoadMatrixf"] = [&](Core& c) {
+    float* cm = cur_mat(g);
+    for (int i = 0; i < 16; i++) cm[i] = bits_to_float(c.mem.read32(c.arg(0) + i * 4));
+    g.mvp_dirty = true; c.ret(0);
+  };
+  F["_glScissor"] = [&](Core& c) { c.ret(0); };   // the renderer draws the whole view
   F["_glPushMatrix"] = [&](Core& c) {
     std::vector<float>& st = g.matrix_mode == 0x1701 ? g.stack_proj : g.matrix_mode == 0x1702 ? g.stack_tx : g.stack_mv;
     if (st.size() < 16 * 32) st.insert(st.end(), cur_mat(g), cur_mat(g) + 16);

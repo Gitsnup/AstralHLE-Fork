@@ -67,6 +67,8 @@ class Core {
   bool thread_running = false;             // we are inside a guest thread's slice
   bool thread_end = false;                 // that thread asked to end
   bool thread_yield = false;               // that thread presented a frame; resume next frame
+  bool frame_call = false;                  // a call the frame loop is running for a thread
+  uint32_t nested_cap = 0;                  // cap for a nested call (0 = only the whole-run budget)
   // Calls a thread posted to the main thread; they run at the top of a frame.
   struct MainCall { uint32_t target, sel, arg; };
   std::vector<MainCall> main_queue;
@@ -216,6 +218,7 @@ class Core {
   // End of a nested run: never past the budget of the whole run.
   uint64_t budget_limit(uint64_t extra) const {
     uint64_t lim = cpu.icount + extra;
+    if (nested_cap && lim > cpu.icount + nested_cap) lim = cpu.icount + nested_cap;
     if (insn_budget && !live_session() && lim > insn_budget) lim = insn_budget;
     return lim;
   }

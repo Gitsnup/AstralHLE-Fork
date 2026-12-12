@@ -256,6 +256,22 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
     std::string n = objc_class_name_at(mem.read32(self));
     if (!n.empty()) { cls = n; objc_obj_class[self] = n; }
   }
+  if (cls.empty() && force_run) {
+    // A game sometimes messages an object it built on its own stack: the class
+    // word then holds something else. If exactly one of its classes has the
+    // method, that class is the one it means.
+    std::string only;
+    for (auto& kv : objc_classes) {
+      if (!kv.second.guest_methods.count(sel)) continue;
+      if (!only.empty()) { only.clear(); break; }
+      only = kv.first;
+    }
+    if (!only.empty()) {
+      cls = only;
+      objc_obj_class[self] = cls;
+      if (getenv("ASTRAL_MSGS")) fprintf(stderr, "GUESSED class %s for %s\n", cls.c_str(), sel.c_str());
+    }
+  }
   if (cls.empty()) {
     if (force_run) {
       if (objc_missed.size() < 64) objc_missed.push_back("(receiver " + hex(self) + ")|" + sel);
