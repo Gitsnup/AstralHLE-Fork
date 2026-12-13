@@ -170,12 +170,14 @@ static bool cbi_png_decode(const std::vector<uint8_t>& file, uint32_t& w, uint32
       }
     }
   }
-  // BGRA premultiplied -> straight RGBA
+  // BGRA premultiplied -> RGBA premultiplied. iOS keeps the pixels
+  // premultiplied (kCGImageAlphaPremultipliedLast), and a game uploads these
+  // bytes to GL and blends with glBlendFunc(GL_ONE, GL_ONE_MINUS_SRC_ALPHA), so
+  // the alpha must stay in the colour: un-premultiplying makes every soft edge
+  // and glow too bright and flat.
   rgba.resize(stride * ph);
   for (size_t i = 0; i < stride * ph; i += 4) {
-    uint8_t b = px[i], g = px[i + 1], r = px[i + 2], a = px[i + 3];
-    if (a && a < 255) { r = (uint16_t)r * 255 / a; g = (uint16_t)g * 255 / a; b = (uint16_t)b * 255 / a; }
-    rgba[i] = r; rgba[i + 1] = g; rgba[i + 2] = b; rgba[i + 3] = a;
+    rgba[i] = px[i + 2]; rgba[i + 1] = px[i + 1]; rgba[i + 2] = px[i]; rgba[i + 3] = px[i + 3];
   }
   w = pw; h = ph;
   return true;
@@ -224,6 +226,18 @@ uint32_t image_from_file(Core& c, const std::string& gpath) {
     w = (uint32_t)cw; h = (uint32_t)ch;
     px.assign(p, p + (size_t)w * h * 4);
     stbi_image_free(p);
+    // A CGImage gives premultiplied pixels, and -CGImageGetAlphaInfo already
+    // says kCGImageAlphaPremultipliedLast. The guest uploads this buffer to GL
+    // with GL_ONE / GL_ONE_MINUS_SRC_ALPHA, so multiply the colour by alpha
+    // here; straight pixels turn every shadow and glow into a bright flat wash.
+    for (size_t i = 0; i + 3 < px.size(); i += 4) {
+      uint32_t a = px[i + 3];
+      if (a < 255) {
+        px[i] = (uint8_t)((px[i] * a + 127) / 255);
+        px[i + 1] = (uint8_t)((px[i + 1] * a + 127) / 255);
+        px[i + 2] = (uint8_t)((px[i + 2] * a + 127) / 255);
+      }
+    }
   }
   uint32_t obj = c.objc_new_object("UIImage", 16);
   uint32_t buf = c.guest_alloc(w * h * 4);
