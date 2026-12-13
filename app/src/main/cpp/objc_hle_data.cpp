@@ -514,8 +514,27 @@ void install_objc_hle_data(Fwd& F) {
   F["NSNotification|name"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 4)); };
   F["NSNotification|object"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 8)); };
   F["NSNotification|userInfo"] = [](Core& c) { c.ret(0); };
-  F["NSNotificationCenter|removeObserver:"] = [](Core& c) { c.ret(0); };
-  F["NSNotificationCenter|removeObserver:name:object:"] = [](Core& c) { c.ret(0); };
+  // Removal must really drop the entry. A class that re-registers itself, as
+  // MovieMgr does for each movie, otherwise gets one callback per registration
+  // and sets itself up twice.
+  F["NSNotificationCenter|removeObserver:"] = [](Core& c) {
+    uint32_t observer = c.oarg(0);
+    auto& v = c.notif_observers;
+    v.erase(std::remove_if(v.begin(), v.end(), [&](const Core::NotifObserver& o) { return o.observer == observer; }), v.end());
+    c.ret(0);
+  };
+  F["NSNotificationCenter|removeObserver:name:object:"] = [](Core& c) {
+    uint32_t observer = c.oarg(0), name_obj = c.oarg(1), object = c.oarg(2);
+    std::string name = name_obj ? nsstring_read(c, name_obj) : std::string();
+    auto& v = c.notif_observers;
+    v.erase(std::remove_if(v.begin(), v.end(), [&](const Core::NotifObserver& o) {
+      if (o.observer != observer) return false;
+      if (!name.empty() && o.name != name) return false;
+      if (object && o.object != object) return false;
+      return true;
+    }), v.end());
+    c.ret(0);
+  };
   F["NSNotificationCenter|postNotification:"] = [](Core& c) { c.ret(0); };
   F["NSNotificationCenter|postNotificationName:object:"] = [](Core& c) {
     c.post_notification(nsstring_read(c, c.oarg(0)), c.oarg(1), false);
