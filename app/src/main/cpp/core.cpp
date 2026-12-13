@@ -182,6 +182,18 @@ uint32_t Core::data_symbol(const std::string& name, bool& is_data) {
     mem.write32(s + 8, str); mem.write32(s + 12, 26);
     mem.write32(a, s);
   }
+  // A notification name constant is an NSString with the same name as the
+  // symbol, without its leading underscore. An app registers it by reference,
+  // so a zero slot here leaves the observer registered for every notification.
+  else if (name.size() > 13 && name[0] == '_' && name.compare(name.size() - 12, 12, "Notification") == 0 &&
+           (name.rfind("_NS", 0) == 0 || name.rfind("_UI", 0) == 0 || name.rfind("_MP", 0) == 0 || name.rfind("_k", 0) == 0)) {
+    std::string text = name.substr(1);
+    a = alloc(4);
+    uint32_t s = alloc(16), str = alloc_cstr(text);
+    mem.write32(s, objc_class_addr("NSString")); mem.write32(s + 4, 0x7c8);
+    mem.write32(s + 8, str); mem.write32(s + 12, (uint32_t)text.size());
+    mem.write32(a, s);
+  }
   else if (name.rfind("_kABPerson", 0) == 0) { a = alloc(4); mem.write32(a, 0); }
   else if (name == "__objc_empty_cache" || name == "__objc_empty_vtable") { a = alloc(16); }
   else if (name == "_environ") { uint32_t arr = alloc(8); a = alloc(4); mem.write32(a, arr); }
@@ -321,6 +333,7 @@ bool Core::load_file(const std::string& path) {
   bind_all();
   apply_section_relocs();
   load_objc_classes();
+  run_objc_load();
   log_objc_summary();
   run_module_init();
   // per-game boot overrides (Touch & Go): force the loading state machine to run

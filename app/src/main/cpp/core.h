@@ -55,6 +55,12 @@ class Core {
   uint32_t ui_window = 0;                    // UIWindow created for the delegate (nib stand-in)
   uint32_t anim_delegate = 0;                // UIView animation delegate / did-stop selector
   std::string anim_stop_sel;
+  // Animation completions run on a later frame, never inside commitAnimations:
+  // a splash that animates itself would call back into commitAnimations forever.
+  std::string anim_name;
+  uint32_t anim_context = 0;
+  struct AnimDone { uint32_t del = 0; std::string sel, name; uint32_t ctx = 0; };
+  std::vector<AnimDone> anim_done;
   uint32_t ns_notif_center = 0, ns_bundle_main = 0, ns_file_mgr = 0;
   uint32_t ns_device = 0, ns_accelerometer = 0;
   uint32_t ns_shared_generic = 0;           // stand-in for NSURLCache and the cookie store
@@ -64,10 +70,10 @@ class Core {
   uint32_t ns_defaults_obj = 0;             // +[NSUserDefaults standardUserDefaults]
   // NSNotificationCenter observers, kept so a movie that "finishes" can reach
   // the game's callback instead of leaving it on a black screen.
-  struct NotifObserver { uint32_t observer = 0; std::string sel, name; };
+  struct NotifObserver { uint32_t observer = 0; std::string sel, name; uint32_t object = 0; };
   std::vector<NotifObserver> notif_observers;
   // One notification to post on a later frame: a movie has no decoder here.
-  struct PendingNotif { int frame = 0; std::string name; bool to_all = false; };
+  struct PendingNotif { int frame = 0; std::string name; bool to_all = false; uint32_t object = 0; };
   std::vector<PendingNotif> pending_notifs;
   void post_notification(const std::string& name, uint32_t object, bool to_all);
   uint32_t localtime_block = 0;             // the tm struct -localtime answers with
@@ -216,6 +222,7 @@ class Core {
   std::unordered_map<std::string, ObjcClass> objc_classes;       // by class name
   std::unordered_map<uint32_t, std::string> objc_class_by_addr;  // class or metaclass address -> name
   std::unordered_map<uint32_t, std::string> objc_obj_class;      // HLE-created object -> class name
+  std::set<std::string> objc_initialized;                        // classes that got +initialize
   std::unordered_map<uint32_t, uint32_t> objc_obj_payload;       // HLE-created object -> payload (class-specific)
   // ---- sound: decoded files, OpenAL objects, AudioQueue streams and the mixer
   AudioEngine audio;
@@ -277,6 +284,7 @@ class Core {
   void log_objc_summary();
   bool apply_section_relocs();
   void run_module_init();   // runs __mod_init_func (C++ static constructors)
+  void run_objc_load();     // runs +load of every guest class, as dyld does
   // Loads, runs for up to max_insns guest instructions and returns a human readable report.
   std::string run_report(const std::string& path, uint64_t max_insns);
 

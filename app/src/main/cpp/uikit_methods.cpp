@@ -1,6 +1,7 @@
 // AstralHLE core: UIKit HLE, views, controls and plain C entry points.
 #include "core.h"
 #include "uikit_detail.h"
+#include "objc_internal.h"
 #include <algorithm>
 #include <cstring>
 #include <string>
@@ -67,7 +68,11 @@ void install_uikit_views(Core& core) {
     c.ret(arr);
   };
   // UIView animations are class methods on UIView in the 2.x SDK.
-  F["UIView|beginAnimations:context:"] = [](Core& c) { c.ret(0); };
+  F["UIView|beginAnimations:context:"] = [](Core& c) {
+    c.anim_name = c.oarg(0) ? nsstring_read(c, c.oarg(0)) : std::string();
+    c.anim_context = c.oarg(1);
+    c.ret(0);
+  };
   F["UIView|setAnimationDuration:"] = [](Core& c) { c.ret(0); };
   F["UIView|setAnimationDelegate:"] = [](Core& c) { c.anim_delegate = c.oarg(0); c.ret(0); };
   F["UIView|setAnimationDidStopSelector:"] = [](Core& c) {
@@ -75,10 +80,15 @@ void install_uikit_views(Core& core) {
     c.ret(0);
   };
   F["UIView|commitAnimations"] = [](Core& c) {
-    uint32_t del = c.anim_delegate;
-    std::string sel = c.anim_stop_sel;
-    c.anim_delegate = 0; c.anim_stop_sel.clear();
-    if (del && !sel.empty()) c.objc_call(del, sel);
+    Core::AnimDone a;
+    a.del = c.anim_delegate;
+    a.sel = c.anim_stop_sel;
+    a.name = c.anim_name;
+    a.ctx = c.anim_context;
+    c.anim_delegate = 0; c.anim_stop_sel.clear(); c.anim_name.clear(); c.anim_context = 0;
+    // The did-stop method comes after the animation, not inside this call: a
+    // splash that restarts its animation would otherwise recurse forever.
+    if (a.del && !a.sel.empty()) c.anim_done.push_back(a);
     c.ret(0);
   };
   for (const char* n : {"UIApplication|beginAnimations:context:", "UIApplication|setAnimationDuration:",
@@ -96,7 +106,7 @@ void install_uikit_views(Core& core) {
     if (c.ui_status_bar_orientation) { c.ret((uint32_t)c.ui_status_bar_orientation); return; }
     c.ret(c.ui_fb_w > c.ui_fb_h ? 4u : 1u);   // 4 = landscape right, 1 = portrait
   };
-  F["UIApplication|statusBarFrame"] = [](Core& c) { write_rect(c, c.objc_stret_dest, 0, 0, 320, 20); };
+  F["UIApplication|statusBarFrame"] = [](Core& c) { uikit_detail::write_rect(c, c.objc_stret_dest, 0, 0, 320, 20); };
 
   // ---- UIColor
   auto color = [](Core& c, float r, float g, float b, float a) {
@@ -135,7 +145,7 @@ void install_uikit_views(Core& core) {
   F["_UIGraphicsBeginImageContext"] = [](Core& c) { c.ret(0); };
   F["_UIGraphicsEndImageContext"] = [](Core& c) { c.ret(0); };
   F["_UIGraphicsGetImageFromCurrentImageContext"] = [](Core& c) { c.ret(0); };
-  F["_UIImagePNGRepresentation"] = [](Core& c) { c.ret(nsdata(c, {})); };
+  F["_UIImagePNGRepresentation"] = [](Core& c) { c.ret(uikit_detail::nsdata(c, {})); };
 
   // ---- CoreGraphics geometry (soft-float: floats in r0..r3, then the stack)
   F["_CGRectGetMidX"] = [](Core& c) { c.ret(b32(fbits(c.arg(0)) + fbits(c.arg(2)) / 2)); };

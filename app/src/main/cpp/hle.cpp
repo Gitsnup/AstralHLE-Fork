@@ -1,5 +1,7 @@
 // AstralHLE core: high-level emulation of libSystem (C library, pthread, mach, dyld).
 #include "core.h"
+#include "objc_internal.h"
+#include <zlib.h>
 #include <chrono>
 #include <cmath>
 #include <cstdio>
@@ -68,6 +70,11 @@ std::string Core::format_c(uint32_t fmt, int first_slot, uint32_t va_ptr, bool u
       case 'c': { snprintf(buf, sizeof buf, (spec + "c").c_str(), (int)a.next32()); out += buf; break; }
       case 'p': { snprintf(buf, sizeof buf, "0x%x", a.next32()); out += buf; break; }
       case 's': { uint32_t p = a.next32(); std::string s = p ? mem.cstring(p, 8192) : "(null)"; snprintf(buf, sizeof buf, (spec + "s").c_str(), s.c_str()); out += buf; break; }
+      case '@': {   // an object argument in -stringWithFormat:
+        uint32_t o = a.next32();
+        if (o) out += nsstring_read(*this, o);
+        else out += "(null)";
+        break; }
       case 'f': case 'F': case 'e': case 'E': case 'g': case 'G': case 'a': case 'A': {
         double d = bits_to_double((uint32_t)0, 0); uint64_t b = a.next64(); memcpy(&d, &b, 8);
         snprintf(buf, sizeof buf, (spec + conv).c_str(), d); out += buf; break; }
@@ -525,6 +532,9 @@ void install_hle(Core& core) {
     }
     c.ret(0); };
   F["_clock"] = [](Core& c) { c.ret((uint32_t)(c.emu_time * 1000000.0)); };
+  // A CF time is a double in r0:r1. It only takes part in differences, so the
+  // emulated second counter is enough.
+  F["_CFAbsoluteTimeGetCurrent"] = [](Core& c) { ret_double(c, c.emu_time); };
   for (const char* n : {"_usleep", "_sleep", "_nanosleep", "_sched_yield"}) F[n] = [](Core& c) { c.ret(0); };
 
   // ---------------------------------------------------------------- pthread (single threaded for now)
@@ -546,6 +556,7 @@ void install_hle(Core& core) {
   MATH_F1("sin", std::sin(x)) MATH_F1("cos", std::cos(x)) MATH_F1("tan", std::tan(x)) MATH_F1("sqrt", std::sqrt(x)) MATH_F1("floor", std::floor(x))
   MATH_F1("ceil", std::ceil(x)) MATH_F1("fabs", std::fabs(x)) MATH_F1("exp", std::exp(x)) MATH_F1("log", std::log(x)) MATH_F1("atan", std::atan(x))
   MATH_F1("asin", std::asin(x)) MATH_F1("acos", std::acos(x)) MATH_F1("log10", std::log10(x))
+  MATH_F1("round", std::round(x)) MATH_F1("rint", std::rint(x)) MATH_F1("trunc", std::trunc(x))
   F["_powf"] = [](Core& c) { ret_float(c, std::pow(bits_to_float(c.arg(0)), bits_to_float(c.arg(1)))); };
   F["_exp2f"] = [](Core& c) { ret_float(c, std::exp2(bits_to_float(c.arg(0)))); };
   F["_exp2"] = [](Core& c) { ret_double(c, std::exp2(bits_to_double(c.arg(0), c.arg(1)))); };
@@ -554,6 +565,95 @@ void install_hle(Core& core) {
   F["_atan2"] = [](Core& c) { ret_double(c, std::atan2(bits_to_double(c.arg(0), c.arg(1)), bits_to_double(c.arg(2), c.arg(3)))); };
   F["_fmodf"] = [](Core& c) { ret_float(c, std::fmod(bits_to_float(c.arg(0)), bits_to_float(c.arg(1)))); };
   F["_fmod"] = [](Core& c) { ret_double(c, std::fmod(bits_to_double(c.arg(0), c.arg(1)), bits_to_double(c.arg(2), c.arg(3)))); };
+
+  // ---- string scans. A JSON parser walks its text with these.
+  F["_strcspn"] = [](Core& c) {
+    std::string s = c.mem.cstring(c.arg(0), 1 << 20), r = c.mem.cstring(c.arg(1), 1 << 10);
+    c.ret((uint32_t)strcspn(s.c_str(), r.c_str()));
+  };
+  F["_strspn"] = [](Core& c) {
+    std::string s = c.mem.cstring(c.arg(0), 1 << 20), r = c.mem.cstring(c.arg(1), 1 << 10);
+    c.ret((uint32_t)strspn(s.c_str(), r.c_str()));
+  };
+
+  // ---- SystemConfiguration reachability. This device has no network, and a
+  // refusal to answer leaves a game's startup check half done.
+  F["_SCNetworkReachabilityCreateWithName"] = [](Core& c) { c.ret(c.guest_alloc(16)); };
+  F["_SCNetworkReachabilityCreateWithAddress"] = F["_SCNetworkReachabilityCreateWithName"];
+  for (const char* n : {"_SCNetworkReachabilitySetCallback", "_SCNetworkReachabilityScheduleWithRunLoop",
+                        "_SCNetworkReachabilityUnscheduleFromRunLoop", "_SCNetworkReachabilitySetDispatchQueue"})
+    F[n] = [](Core& c) { c.ret(1); };
+  F["_SCNetworkReachabilityGetFlags"] = [](Core& c) { if (c.arg(1)) c.mem.write32(c.arg(1), 0); c.ret(1); };
+
+  // ---- zlib. Theme files are zips that the SDK expands itself, so the guest
+  // gets the host zlib. z_stream has 32-bit pointers in the guest and 64-bit
+  // ones here, so input and output go through copies.
+  struct ZS { z_stream z; };
+  static std::map<uint32_t, ZS*> zstreams;
+  F["_zlibVersion"] = [](Core& c) { c.ret(c.alloc_cstr(ZLIB_VERSION)); };
+  F["_zlibCompileFlags"] = [](Core& c) { c.ret(0); };
+  F["_crc32"] = [](Core& c) {
+    uint32_t crc = c.arg(0), p = c.arg(1), n = c.arg(2);
+    std::vector<uint8_t> b(n);
+    if (n) c.mem.read_bytes(p, b.data(), n);
+    c.ret((uint32_t)crc32((uLong)crc, b.data(), (uInt)n));
+  };
+  F["_inflateInit2_"] = [](Core& c) {
+    uint32_t g = c.arg(0);
+    auto old = zstreams.find(g);
+    if (old != zstreams.end()) { inflateEnd(&old->second->z); delete old->second; }
+    ZS* s = new ZS();
+    memset(&s->z, 0, sizeof s->z);
+    int r = inflateInit2_(&s->z, (int)c.arg(1), ZLIB_VERSION, (int)sizeof(z_stream));
+    zstreams[g] = s;
+    c.ret((uint32_t)r);
+  };
+  F["_inflateInit_"] = [](Core& c) {
+    uint32_t g = c.arg(0);
+    auto old = zstreams.find(g);
+    if (old != zstreams.end()) { inflateEnd(&old->second->z); delete old->second; }
+    ZS* s = new ZS();
+    memset(&s->z, 0, sizeof s->z);
+    int r = inflateInit_(&s->z, ZLIB_VERSION, (int)sizeof(z_stream));
+    zstreams[g] = s;
+    c.ret((uint32_t)r);
+  };
+  F["_inflate"] = [](Core& c) {
+    uint32_t g = c.arg(0);
+    auto it = zstreams.find(g);
+    if (it == zstreams.end()) { c.ret((uint32_t)Z_STREAM_ERROR); return; }
+    z_stream& z = it->second->z;
+    uint32_t in_p = c.mem.read32(g + 0), in_n = c.mem.read32(g + 4);
+    uint32_t out_p = c.mem.read32(g + 12), out_n = c.mem.read32(g + 16);
+    std::vector<uint8_t> in(in_n), out(out_n);
+    if (in_n) c.mem.read_bytes(in_p, in.data(), in_n);
+    z.next_in = in.data(); z.avail_in = in_n;
+    z.next_out = out.data(); z.avail_out = out_n;
+    int r = inflate(&z, (int)c.arg(1));
+    uint32_t used = in_n - z.avail_in, made = out_n - z.avail_out;
+    if (made) c.mem.write_bytes(out_p, out.data(), made);
+    c.mem.write32(g + 0, in_p + used);
+    c.mem.write32(g + 4, z.avail_in);
+    c.mem.write32(g + 8, (uint32_t)z.total_in);
+    c.mem.write32(g + 12, out_p + made);
+    c.mem.write32(g + 16, z.avail_out);
+    c.mem.write32(g + 20, (uint32_t)z.total_out);
+    c.mem.write32(g + 24, z.msg ? c.alloc_cstr(z.msg) : 0);
+    c.mem.write32(g + 44, (uint32_t)z.data_type);
+    c.mem.write32(g + 48, (uint32_t)z.adler);
+    c.ret((uint32_t)r);
+  };
+  F["_inflateReset"] = [](Core& c) {
+    auto it = zstreams.find(c.arg(0));
+    c.ret(it == zstreams.end() ? (uint32_t)Z_STREAM_ERROR : (uint32_t)inflateReset(&it->second->z));
+  };
+  F["_inflateEnd"] = [](Core& c) {
+    auto it = zstreams.find(c.arg(0));
+    if (it == zstreams.end()) { c.ret((uint32_t)Z_STREAM_ERROR); return; }
+    c.ret((uint32_t)inflateEnd(&it->second->z));
+    delete it->second;
+    zstreams.erase(it);
+  };
 
   // ---- ARM VFP soft-float helpers (AAPCS: floats/doubles travel in core registers)
   F["___addsf3vfp"] = [](Core& c) { ret_float(c, bits_to_float(c.arg(0)) + bits_to_float(c.arg(1))); };

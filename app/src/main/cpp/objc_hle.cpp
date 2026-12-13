@@ -30,7 +30,9 @@ void install_objc_hle(Core& core) {
     c.mem.write_bytes(dst, t.data(), t.size());
     c.ret(dst);
   };
-  F["_objc_setProperty"] = [](Core& c) { c.ret(0); };
+  // Keep this in step with the handler in uikit_methods.cpp: a property setter
+  // that drops its value leaves the getter nil for the rest of the game.
+  F["_objc_setProperty"] = [](Core& c) { c.mem.write32(c.arg(0) + c.arg(2), c.arg(3)); c.ret(0); };
   F["_objc_retain"] = [](Core& c) { c.ret(c.arg(0)); };
   F["_objc_retainAutoreleasedReturnValue"] = [](Core& c) { c.ret(c.arg(0)); };
   F["_objc_retainAutoreleaseReturnValue"] = [](Core& c) { c.ret(c.arg(0)); };
@@ -58,9 +60,48 @@ void install_objc_hle(Core& core) {
   F["NSString|stringWithUTF8String:"] = [](Core& c) { c.ret(nsstring(c, c.mem.cstring(c.oarg(0), 4096))); };
   F["NSString|stringWithCString:"] = F["NSString|stringWithUTF8String:"];
   F["NSString|stringWithString:"] = [](Core& c) { c.ret(nsstring(c, nsstring_read(c, c.oarg(0)))); };
+  // An NSRange comes back in r0:r1. NSNotFound is not zero: a caller that
+  // tests the location treats zero as "found at the start".
+  F["NSString|rangeOfString:"] = [](Core& c) {
+    std::string s = nsstring_read(c, c.cpu.r[0]), q = nsstring_read(c, c.oarg(0));
+    size_t p = q.empty() ? 0 : s.find(q);
+    uint32_t loc = 0, len = 0;
+    if (q.empty()) { loc = 0; len = 0; }
+    else if (p == std::string::npos) { loc = 0x7fffffffu; len = 0; }
+    else { loc = (uint32_t)p; len = (uint32_t)q.size(); }
+    // The compiler returns NSRange through a hidden buffer, so the two words
+    // must go there; a caller that reads r0/r1 only sees stale registers.
+    if (c.objc_stret_dest) {
+      c.mem.write32(c.objc_stret_dest, loc);
+      c.mem.write32(c.objc_stret_dest + 4, len);
+      c.cpu.r[0] = c.objc_stret_dest;
+    } else {
+      c.cpu.r[0] = loc;
+      c.cpu.r[1] = len;
+    }
+  };
+  F["NSString|rangeOfString:options:"] = F["NSString|rangeOfString:"];
+  F["NSCharacterSet|characterSetWithCharactersInString:"] = [](Core& c) {
+    c.ret(nsstring(c, nsstring_read(c, c.oarg(0))));
+  };
+  F["NSString|rangeOfCharacterFromSet:"] = [](Core& c) {
+    std::string s = nsstring_read(c, c.cpu.r[0]), set = nsstring_read(c, c.oarg(0));
+    uint32_t loc = 0x7fffffffu, len = 0;
+    for (size_t i = 0; i < s.size(); i++)
+      if (set.find(s[i]) != std::string::npos) { loc = (uint32_t)i; len = 1; break; }
+    if (c.objc_stret_dest) {
+      c.mem.write32(c.objc_stret_dest, loc);
+      c.mem.write32(c.objc_stret_dest + 4, len);
+      c.cpu.r[0] = c.objc_stret_dest;
+    } else { c.cpu.r[0] = loc; c.cpu.r[1] = len; }
+  };
   F["NSString|stringWithFormat:"] = [](Core& c) {
     std::string f = nsstring_read(c, c.oarg(0));
-    std::string s = f.empty() ? f : c.format_c(c.mem.read32(c.oarg(0) + 4), c.objc_arg_base + 1, 0, false);
+    // A compiler constant string keeps its bytes at +8, an HLE one at +4.
+    uint32_t fo = c.oarg(0), f4 = fo ? c.mem.read32(fo + 4) : 0, f8 = fo ? c.mem.read32(fo + 8) : 0;
+    uint32_t fp = (f4 < 0x1000 && f8 >= 0x1000) ? f8 : f4;
+    std::string s = fp ? c.format_c(fp, c.objc_arg_base + 1, 0, false) : std::string();
+    if (getenv("ASTRAL_SELDBG")) fprintf(stderr, "stringWithFormat '%s' -> '%s' (base=%u)\n", f.c_str(), s.c_str(), c.objc_arg_base);
     c.ret(nsstring(c, s));
   };
   F["NSString|init"] = [](Core& c) { c.mem.write32(c.cpu.r[0] + 4, c.alloc_cstr("")); c.ret(c.cpu.r[0]); };
@@ -69,8 +110,9 @@ void install_objc_hle(Core& core) {
   F["NSString|initWithCString:"] = F["NSString|initWithUTF8String:"];
   F["NSString|initWithFormat:"] = [](Core& c) {
     uint32_t fmt = c.oarg(0);
-    std::string f = c.mem.cstring(c.mem.read32(fmt + 4), 4096);
-    c.mem.write32(c.cpu.r[0] + 4, c.alloc_cstr(c.format_c(c.mem.read32(fmt + 4), c.objc_arg_base + 1, 0, false)));
+    uint32_t f4 = fmt ? c.mem.read32(fmt + 4) : 0, f8 = fmt ? c.mem.read32(fmt + 8) : 0;
+    uint32_t fp = (f4 < 0x1000 && f8 >= 0x1000) ? f8 : f4;
+    c.mem.write32(c.cpu.r[0] + 4, c.alloc_cstr(fp ? c.format_c(fp, c.objc_arg_base + 1, 0, false) : std::string()));
     c.ret(c.cpu.r[0]);
   };
   F["NSString|initWithBytesNoCopy:length:encoding:freeWhenDone:"] = [](Core& c) {
@@ -200,6 +242,25 @@ void install_objc_hle(Core& core) {
     if (!a.empty() && a.back() != '/') a += '/';
     c.ret(nsstring(c, a + b));
   };
+  F["NSString|stringByDeletingLastPathComponent"] = [](Core& c) {
+    std::string s = nsstring_read(c, c.cpu.r[0]);
+    size_t p = s.find_last_of('/');
+    c.ret(nsstring(c, p == std::string::npos ? std::string(".") : p == 0 ? std::string("/") : s.substr(0, p)));
+  };
+  F["NSString|lastPathComponent"] = [](Core& c) {
+    std::string s = nsstring_read(c, c.cpu.r[0]);
+    size_t p = s.find_last_of('/');
+    c.ret(nsstring(c, p == std::string::npos ? s : s.substr(p + 1)));
+  };
+  F["NSString|getCharacters:"] = [](Core& c) {   // UTF-16 text into a caller buffer
+    std::string s = nsstring_read(c, c.cpu.r[0]);
+    uint32_t p = c.oarg(0);
+    for (size_t i = 0; i < s.size(); i++) {
+      uint16_t u = (unsigned char)s[i];
+      c.mem.write8(p + i * 2, (uint8_t)u);
+      c.mem.write8(p + i * 2 + 1, (uint8_t)(u >> 8));
+    }
+  };
   F["NSString|stringByAppendingPathExtension:"] = [](Core& c) {
     std::string a = nsstring_read(c, c.cpu.r[0]), b = nsstring_read(c, c.oarg(0));
     c.ret(nsstring(c, a + "." + b));
@@ -230,6 +291,14 @@ void install_objc_hle(Core& core) {
   F["NSString|lengthOfBytesUsingEncoding:"] = [](Core& c) { c.ret((uint32_t)nsstring_read(c, c.cpu.r[0]).size()); };
   F["NSString|stringWithCString:encoding:"] = [](Core& c) { c.ret(nsstring(c, c.mem.cstring(c.oarg(0), 1 << 20))); };
   F["NSMutableString|stringWithCapacity:"] = [](Core& c) { c.ret(nsstring(c, std::string())); };
+  // A mutable string keeps its text behind the pointer at +4, so appending can
+  // swap in a longer buffer and every holder of the object sees the new text.
+  F["NSString|appendString:"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0];
+    if (c.mem.read32(self + 4) < 0x1000) return;   // a constant string is read-only
+    c.mem.write32(self + 4, c.alloc_cstr(nsstring_read(c, self) + nsstring_read(c, c.oarg(0))));
+  };
+  F["NSMutableString|appendString:"] = F["NSString|appendString:"];
   F["NSString|stringByAppendingFormat:"] = [](Core& c) { c.ret(nsstring(c, nsstring_read(c, c.cpu.r[0]))); };
   // A number prints as its value; the games here only show counters with it.
   F["NSNumber|stringValue"] = [](Core& c) {
@@ -265,6 +334,14 @@ void install_objc_hle(Core& core) {
   F["NSDictionary|countByEnumeratingWithState:objects:count:"] = [](Core& c) { c.ret(0); };
   F["NSLocale|currentLocale"] = [](Core& c) { c.ret(c.objc_new_object("NSLocale", 8)); };
   F["NSLocale|localeIdentifier"] = [](Core& c) { c.ret(nsstring(c, "en_US")); };
+  F["NSLocale|preferredLanguages"] = [](Core& c) { c.ret(nsarray(c, { nsstring(c, "en") })); };
+  // NSProcessInfo answers the few facts a game reads at boot. The uptime grows
+  // with the emulated frames, so a game that waits on it makes progress.
+  F["NSProcessInfo|processInfo"] = [](Core& c) { c.ret(c.objc_new_object("NSProcessInfo", 8)); };
+  F["NSProcessInfo|processName"] = [](Core& c) { c.ret(nsstring(c, c.app_name)); };
+  F["NSProcessInfo|systemUptime"] = [](Core& c) { c.ret(b32((float)c.frames_run / 60.0f)); };
+  F["NSProcessInfo|processorCount"] = [](Core& c) { c.ret(1); };
+  F["NSProcessInfo|operatingSystemVersionString"] = [](Core& c) { c.ret(nsstring(c, "iPhone OS 3.2")); };
   F["NSString|uppercaseString"] = [](Core& c) {
     std::string s = nsstring_read(c, c.cpu.r[0]);
     for (auto& ch : s) ch = (char)toupper((unsigned char)ch);
@@ -283,6 +360,13 @@ void install_objc_hle(Core& core) {
   // ---- NSData
   F["NSData|dataWithContentsOfFile:"] = [](Core& c) { c.ret(read_file_as_nsdata(c, nsstring_read(c, c.oarg(0)))); };
   F["NSData|dataWithContentsOfFile:options:error:"] = F["NSData|dataWithContentsOfFile:"];
+  F["NSString|stringWithContentsOfFile:encoding:error:"] = [](Core& c) {
+    std::string p = host_path(c, nsstring_read(c, c.oarg(0)));
+    std::ifstream f(p, std::ios::binary);
+    if (!f) { c.ret(0); return; }
+    std::string s((std::istreambuf_iterator<char>(f)), std::istreambuf_iterator<char>());
+    c.ret(nsstring(c, s));
+  };
   F["NSData|dataWithBytes:length:"] = [](Core& c) {
     uint32_t p = c.oarg(0), n = c.oarg(1);
     std::vector<uint8_t> bytes(n);

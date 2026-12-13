@@ -132,6 +132,31 @@ void Core::load_objc_classes() {
 // --------------------------------------------------------------------------
 // Message dispatch
 // --------------------------------------------------------------------------
+// dyld sends +load to every class in the image before main. A class that fills
+// a C table there leaves the table empty without this call.
+void Core::run_objc_load() {
+  static const bool off = getenv("ASTRAL_NO_OBJCLOAD") != nullptr;
+  if (off) return;
+  int ran = 0, bad = 0;
+  for (auto& kv : objc_classes) {
+    if (!kv.second.guest_class_methods.count("load")) continue;
+    uint32_t clsaddr = objc_class_addr(kv.first);
+    if (!clsaddr) continue;
+    bool was_exited = exited;
+    std::string was_reason = stop_reason;
+    exited = false;
+    objc_call(clsaddr, "load", {});
+    ran++;
+    if (exited) {
+      bad++;
+      log += "+load of " + kv.first + " stopped the run (" + stop_reason + ")\n";
+      exited = was_exited;
+      stop_reason = was_reason;
+    }
+  }
+  if (ran) log += "Ran " + std::to_string(ran) + " +load method(s)" + (bad ? ", " + std::to_string(bad) + " stopped" : "") + "\n";
+}
+
 uint32_t Core::objc_class_addr(const std::string& cls) {
   auto it = objc_classes.find(cls);
   // A category on a system class adds an entry with no class struct (addr 0):
@@ -253,6 +278,34 @@ bool Core::objc_responds_to(const std::string& cls, const std::string& sel) {
          sel == "conformsToProtocol:" || sel == "description" || sel == "copy" || sel == "mutableCopy";
 }
 
+// ASTRAL_STACKRET=1 reports a handler that answers with a pointer into the
+// guest's own stack. A caller that keeps such a pointer later writes over the
+// saved registers of the functions below it.
+static void note_stack_ret(Core& c, const std::string& name) {
+  static const bool on = getenv("ASTRAL_STACKRET") != nullptr;
+  if (!on) return;
+  uint32_t ret = c.cpu.r[0], sp = c.cpu.r[13];
+  if (ret >= sp && ret < sp + 0x1000)
+    fprintf(stderr, "STACKRET %s ret=0x%08x sp=0x%08x\n", name.c_str(), ret, sp);
+}
+
+// ASTRAL_STACKRET=1 also reports a handler that is handed a pointer into the
+// caller's stack. A handler that keeps such a pointer writes over the saved
+// registers of the frames below it.
+static void note_stack_args(Core& c, const std::string& name) {
+  static const bool on = getenv("ASTRAL_STACKRET") != nullptr;
+  if (!on) return;
+  static std::set<std::string> seen;
+  uint32_t sp = c.cpu.r[13];
+  for (int i = 2; i < 4; i++) {
+    uint32_t v = c.cpu.r[i];
+    if (v < sp || v >= sp + 0x800) continue;
+    std::string k = name + "#" + std::to_string(i);
+    if (!seen.insert(k).second) continue;
+    fprintf(stderr, "STACKARG %s r%d=0x%08x sp=0x%08x\n", name.c_str(), i, v, sp);
+  }
+}
+
 int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   // ASTRAL_SELDBG2=1 shows the messages a guest thread sends, which is how a
   // thread that waits in a loop tells what it waits for.
@@ -319,13 +372,23 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
       if (h.kind == MethodHit::kHle) {
         hle_calls++;
         if (!session_ready) { recent_calls.push_back(h.name); if (recent_calls.size() > 24) recent_calls.erase(recent_calls.begin()); }
+        note_stack_args(*this, h.name);
         cpu.r[0] = self;   // stret calls put the return buffer in r0; handlers use r0 as self
         h.fn->operator()(*this);
+        note_stack_ret(*this, h.name);
         return exited ? 0 : 1;
       }
       if (h.kind == MethodHit::kGuest) {
         hle_calls++;
         if (!session_ready) { recent_calls.push_back(h.name); if (recent_calls.size() > 24) recent_calls.erase(recent_calls.begin()); }
+        if (getenv("ASTRAL_IMP")) fprintf(stderr, "IMP %s -> %08x (cached)\n", h.name.c_str(), h.imp);
+        // A method takes its receiver in r0. A super send arrives with the
+        // objc_super struct pointer in r0, and a send through a pointer slot
+        // arrives with the slot address, so put the object that answered the
+        // lookup in r0. A struct-returning method keeps the return buffer in
+        // r0 and takes the receiver in r1.
+        if (objc_stret_dest) cpu.r[1] = self;
+        else cpu.r[0] = self;
         cpu.thumb = h.imp & 1;
         cpu.r[15] = h.imp & ~1u;
         return 2;
@@ -349,6 +412,22 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   std::string direct = objc_class_name_at(self);
   bool is_class = !direct.empty();
   std::string cls = is_class ? direct : std::string();
+  // The runtime sends +initialize once to a class before its first use. Classes
+  // that build a C table there (a JSON parser's control-character set) need it.
+  if (is_class && sel != "initialize" && !getenv("ASTRAL_NO_OBJCINIT")) {
+    std::vector<std::string> chain;
+    for (std::string cs = cls; !cs.empty();) {
+      auto ci = objc_classes.find(cs);
+      if (ci == objc_classes.end()) break;
+      if (ci->second.guest_class_methods.count("initialize")) chain.push_back(cs);
+      cs = ci->second.super_addr ? objc_class_name_at(ci->second.super_addr) : std::string();
+    }
+    for (auto r = chain.rbegin(); r != chain.rend(); ++r) {
+      if (!objc_initialized.insert(*r).second) continue;
+      uint32_t ca = objc_class_addr(*r);
+      if (ca) { objc_call(ca, "initialize", {}); if (exited) return 0; }
+    }
+  }
   if (cls.empty()) {
     auto it = objc_obj_class.find(self);
     if (it != objc_obj_class.end()) cls = it->second;
@@ -432,6 +511,30 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
 
   std::string c = super_start ? objc_class_name_at(super_start) : cls;
   if (c.empty()) c = cls;
+  // A method of the other kind (a + method for an instance send, or the
+  // reverse) answers only after the whole class chain has no method of the
+  // right kind. Using it sooner lets a class method hide an inherited
+  // instance method, and a method that calls itself that way never returns.
+  bool have_fallback = false;
+  uint32_t fallback_imp = 0;
+  std::string fallback_cls;
+  auto dispatch_guest = [&](const std::string& owner, uint32_t imp) -> int {
+    if (cacheable) { MethodHit& h = method_cache_[ckey]; h.kind = MethodHit::kGuest; h.imp = imp; h.fn = nullptr; h.name = owner + "|" + sel + " (guest)"; }
+    hle_calls++;
+    recent_calls.push_back(owner + "|" + sel + " (guest)");
+    if (recent_calls.size() > 24) recent_calls.erase(recent_calls.begin());
+    // A method takes its receiver in r0. A super send arrives with the
+    // objc_super struct pointer in r0, and a send through a pointer slot
+    // arrives with the slot address, so put the object that answered the
+    // lookup in r0. A struct-returning method keeps the return buffer in
+    // r0 and takes the receiver in r1.
+    if (objc_stret_dest) cpu.r[1] = self;
+    else cpu.r[0] = self;
+    if (getenv("ASTRAL_IMP")) fprintf(stderr, "IMP %s|%s -> %08x\n", owner.c_str(), sel.c_str(), imp);
+    cpu.thumb = imp & 1;
+    cpu.r[15] = imp & ~1u;   // tail-jump: lr still holds the caller's return address
+    return 2;
+  };
   for (int hop = 0; hop < 24; hop++) {
     if (c.empty()) break;
     auto hm = objc_methods.find(c + "|" + sel);
@@ -440,8 +543,10 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
       hle_calls++;
       recent_calls.push_back(c + "|" + sel);
       if (recent_calls.size() > 24) recent_calls.erase(recent_calls.begin());
+      note_stack_args(*this, c + "|" + sel);
       cpu.r[0] = self;   // stret calls put the return buffer in r0; handlers use r0 as self
       hm->second(*this);
+      note_stack_ret(*this, c + "|" + sel);
       return exited ? 0 : 1;
     }
     auto gc = objc_classes.find(c);
@@ -452,15 +557,12 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
       auto& primary = is_class ? gc->second.guest_class_methods : gc->second.guest_methods;
       auto& other = is_class ? gc->second.guest_methods : gc->second.guest_class_methods;
       auto gm = primary.find(sel);
-      if (gm == primary.end()) gm = other.find(sel);
-      if (gm != primary.end()) {
-        if (cacheable) { MethodHit& h = method_cache_[ckey]; h.kind = MethodHit::kGuest; h.imp = gm->second; h.fn = nullptr; h.name = c + "|" + sel + " (guest)"; }
-        hle_calls++;
-        recent_calls.push_back(c + "|" + sel + " (guest)");
-        if (recent_calls.size() > 24) recent_calls.erase(recent_calls.begin());
-        cpu.thumb = gm->second & 1;
-        cpu.r[15] = gm->second & ~1u;   // tail-jump: lr still holds the caller's return address
-        return 2;
+      if (gm != primary.end()) return dispatch_guest(c, gm->second);
+      auto om = other.find(sel);
+      if (om != other.end() && !have_fallback) {
+        have_fallback = true;
+        fallback_imp = om->second;
+        fallback_cls = c;
       }
       uint32_t sup = gc->second.super_addr;
       c = sup ? objc_class_name_at(sup) : std::string();
@@ -470,6 +572,8 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
     if (hs != objc_hle_super.end() && !hs->second.empty()) { c = hs->second; continue; }
     break;   // HLE-only class: no superclass left to follow
   }
+
+  if (have_fallback) return dispatch_guest(fallback_cls, fallback_imp);
 
   // NSObject fallbacks
   // -class answers on an object and on a class: the class itself is its answer.
@@ -498,6 +602,31 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
       cpu.r[0] = objc_responds_to(cls, q);
       return 1;
     }
+    // performSelector: runs the named method now. A game uses it to call a
+    // method it holds only as a selector, so an empty answer stops its flow.
+    if (sel == "performSelector:" || sel == "performSelector:withObject:" ||
+        sel == "performSelector:withObject:afterDelay:" || sel == "performSelector:afterDelay:") {
+      std::string q = mem.cstring(oarg(0), 200);
+      if (getenv("ASTRAL_SELDBG")) {
+        fprintf(stderr, "performSelector self=%08x selptr=%08x sel='%s'\n", self, oarg(0), q.c_str());
+        if (q == "operateCurrentMVC") {
+          static int dumps = 0;
+          if (dumps < 5 || (frames_run % 50) == 0) {
+            dumps++;
+            uint32_t gate_off = mem.read32(0x000b6bdc);
+            fprintf(stderr, "  frame %u gate off=%x byte=%u root bytes:", frames_run, gate_off, mem.read8(self + gate_off));
+            for (int i = 0; i < 64; i += 4) fprintf(stderr, " %08x", mem.read32(self + i));
+            fprintf(stderr, "\n");
+          }
+        }
+      }
+      if (q.empty()) { cpu.r[0] = 0; return 1; }
+      if (sel == "performSelector:withObject:" || sel == "performSelector:withObject:afterDelay:")
+        cpu.r[0] = objc_call(self, q, { oarg(1) });
+      else
+        cpu.r[0] = objc_call(self, q);
+      return 1;
+    }
     if (sel == "conformsToProtocol:") { cpu.r[0] = 1; return 1; }
     // An archive with no stored values decodes to zero. Nib loading passes a
     // nil coder, and programs ask it for values before they touch the screen.
@@ -505,6 +634,9 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
       if (sel.rfind("decode", 0) == 0 || sel == "containsValueForKey:") { cpu.r[0] = 0; return 1; }
     }
   }
+  if (sel == "rangeOfString:" && getenv("ASTRAL_SELDBG"))
+    fprintf(stderr, "MISS range cls='%s' has=%d self=%08x isa=%08x\n", cls.c_str(),
+            (int)objc_methods.count("NSString|rangeOfString:"), self, mem.mapped(self) ? mem.read32(self) : 0);
   bool known = std::find(objc_missed.begin(), objc_missed.end(), cls + "|" + sel) != objc_missed.end();
   if (!known && (!force_run || objc_missed.size() < 64)) objc_missed.push_back(cls + "|" + sel);
   // Force run: log the miss and keep going with nil, with no cap, so the game

@@ -35,8 +35,28 @@ std::string nsstring_read(Core& c, uint32_t obj) {
   if (!obj) return std::string();
   uint32_t p4 = c.mem.read32(obj + 4), p8 = c.mem.read32(obj + 8);
   // HLE-created NSString keeps its char* payload at +4; a compiler CF constant
-  // string is {isa, flags(0x7c8), data(+8), length(+12)}.
-  uint32_t p = (p4 < 0x1000 && p8 >= 0x1000) ? p8 : p4;
+  // string is {isa, flags(0x7c8), data(+8), length(+12)}. Flag bit 0x8 marks a
+  // UTF-16 payload: a game constant can hold text that the 8-bit form cannot.
+  if (p4 < 0x1000 && p8 >= 0x1000) {
+    uint32_t len = c.mem.read32(obj + 12);
+    if ((p4 & 0x18) == 0x10) {
+      std::string out;
+      for (uint32_t i = 0; i < len; i++) {
+        uint32_t u = c.mem.read16(p8 + i * 2);
+        if (u >= 0xd800 && u < 0xdc00 && i + 1 < len) {
+          uint32_t lo = c.mem.read16(p8 + (i + 1) * 2);
+          if (lo >= 0xdc00 && lo < 0xe000) { u = 0x10000 + ((u - 0xd800) << 10) + (lo - 0xdc00); i++; }
+        }
+        if (u < 0x80) out += (char)u;
+        else if (u < 0x800) { out += (char)(0xc0 | (u >> 6)); out += (char)(0x80 | (u & 0x3f)); }
+        else if (u < 0x10000) { out += (char)(0xe0 | (u >> 12)); out += (char)(0x80 | ((u >> 6) & 0x3f)); out += (char)(0x80 | (u & 0x3f)); }
+        else { out += (char)(0xf0 | (u >> 18)); out += (char)(0x80 | ((u >> 12) & 0x3f)); out += (char)(0x80 | ((u >> 6) & 0x3f)); out += (char)(0x80 | (u & 0x3f)); }
+      }
+      return out;
+    }
+    if (len) return c.mem.cstring(p8, len + 1);
+  }
+  uint32_t p = p4 >= 0x1000 ? p4 : p8;
   if (!p) return std::string();
   return c.mem.cstring(p, 8192);
 }

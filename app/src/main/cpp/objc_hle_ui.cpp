@@ -195,11 +195,21 @@ bool Core::run_frame() {
     if ((int)frames_run >= pending_notifs[i].frame) {
       PendingNotif n = pending_notifs[i];
       pending_notifs.erase(pending_notifs.begin() + i);
-      post_notification(n.name, 0, n.to_all);
+      post_notification(n.name, n.object, n.to_all);
       if (exited) return false;
     } else {
       i++;
     }
+  }
+  // One finished UIView animation per frame, like a did-stop callback. The
+  // method gets the name, an NSNumber YES and the context from beginAnimations.
+  if (!anim_done.empty()) {
+    auto a = anim_done.front();
+    anim_done.erase(anim_done.begin());
+    uint32_t name = nsstring(*this, a.name), yes = objc_new_object("NSNumber", 8);
+    mem.write32(yes + 4, 1);
+    objc_call(a.del, a.sel, { name, yes, a.ctx });
+    if (exited) return false;
   }
   // Synthetic touches: a press can stay down for many frames, so the game can
   // drag. Each event carries a phase: 0 = down, 1 = move, 2 = up.
@@ -530,6 +540,22 @@ void install_objc_hle_ui(Fwd& F) {
   F["NSNumber|numberWithUnsignedInt:"] = F["NSNumber|numberWithInt:"];
   F["NSNumber|numberWithFloat:"] = [](Core& c) { uint32_t o = c.objc_new_object("NSNumber", 8); c.mem.write32(o + 4, c.oarg(0)); c.ret(o); };
   F["NSNumber|numberWithDouble:"] = [](Core& c) { uint32_t o = c.objc_new_object("NSNumber", 8); c.mem.write32(o + 4, c.oarg(0)); c.ret(o); };
+  // A JSON parser reads every number as NSDecimalNumber. This store keeps the
+  // value where NSNumber's readers look for it, as a float.
+  F["NSDecimalNumber|decimalNumberWithString:"] = [](Core& c) {
+    float f = (float)atof(nsstring_read(c, c.oarg(0)).c_str());
+    uint32_t bits; memcpy(&bits, &f, 4);
+    uint32_t o = c.objc_new_object("NSDecimalNumber", 8);
+    c.mem.write32(o + 4, bits);
+    c.ret(o);
+  };
+  F["NSDecimalNumber|floatValue"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 4)); };
+  F["NSDecimalNumber|doubleValue"] = F["NSDecimalNumber|floatValue"];
+  F["NSDecimalNumber|intValue"] = [](Core& c) { c.ret((uint32_t)(int32_t)f32b(c.mem.read32(c.cpu.r[0] + 4))); };
+  F["NSDecimalNumber|stringValue"] = [](Core& c) {
+    char b[32]; snprintf(b, sizeof b, "%g", f32b(c.mem.read32(c.cpu.r[0] + 4)));
+    c.ret(nsstring(c, b));
+  };
   F["NSNumber|boolValue"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 4) ? 1 : 0); };
   F["NSNumber|intValue"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 4)); };
   F["NSNumber|unsignedIntValue"] = F["NSNumber|intValue"];

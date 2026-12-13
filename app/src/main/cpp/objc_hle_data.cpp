@@ -5,7 +5,9 @@
 #include <algorithm>
 #include <cctype>
 #include <cstdio>
+#include <dirent.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <cstdlib>
 #include <cstring>
 #include <fstream>
@@ -20,14 +22,20 @@ namespace astral {
 void Core::post_notification(const std::string& name, uint32_t object, bool to_all) {
   if (notif_observers.empty()) return;
   uint32_t note = object;
-  if (!note) {
+  if (!name.empty()) {
+    // A named notification carries its name and the object that posted it.
     note = objc_new_object("NSNotification", 12);
-    if (!name.empty()) mem.write32(note + 4, nsstring(*this, name));
+    mem.write32(note + 4, nsstring(*this, name));
+    if (object) mem.write32(note + 8, object);
+  } else if (!note) {
+    note = objc_new_object("NSNotification", 12);
   }
   std::vector<NotifObserver> list = notif_observers;   // a callback may add one
   for (auto& o : list) {
     if (!o.observer || o.sel.empty()) continue;
     if (!to_all && !o.name.empty() && o.name != name) continue;
+    // An observer that named an object wants that object's notifications only.
+    if (o.object && o.object != object) continue;
     objc_call(o.observer, o.sel, { note });
     if (exited) return;
   }
@@ -338,6 +346,7 @@ void install_objc_hle_data(Fwd& F) {
     }
     c.ret(o);
   };
+  F["NSMutableDictionary|dictionaryWithObjectsAndKeys:"] = F["NSDictionary|dictionaryWithObjectsAndKeys:"];
   F["NSDictionary|dictionaryWithObject:forKey:"] = [](Core& c) {
     uint32_t o = c.objc_new_object("NSDictionary", 8);
     c.objc_dicts[o].push_back({ c.oarg(1), c.oarg(0) });
@@ -379,6 +388,11 @@ void install_objc_hle_data(Fwd& F) {
   F["NSArray|objectAtIndex:"] = [](Core& c) {
     uint32_t self = c.cpu.r[0], i = c.oarg(0), n = c.mem.read32(self + 4);
     c.ret(i < n ? c.mem.read32(c.mem.read32(self + 8) + i * 4) : 0);
+  };
+  F["NSArray|containsObject:"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0], want = c.oarg(0), n = c.mem.read32(self + 4), d = c.mem.read32(self + 8);
+    for (uint32_t i = 0; i < n && d; i++) if (c.mem.read32(d + i * 4) == want) { c.ret(1); return; }
+    c.ret(0);
   };
   F["NSArray|lastObject"] = [](Core& c) { uint32_t n = c.mem.read32(c.cpu.r[0] + 4); c.ret(n ? c.mem.read32(c.mem.read32(c.cpu.r[0] + 8) + (n - 1) * 4) : 0); };
   F["NSArray|firstObject"] = F["NSArray|lastObject"];
@@ -466,7 +480,13 @@ void install_objc_hle_data(Fwd& F) {
     c.ret(c.ns_shared_generic);
   };
   F["NSHTTPCookieStorage|sharedHTTPCookieStorage"] = F["NSURLCache|sharedURLCache"];
+  F["NSURLCache|setMemoryCapacity:"] = [](Core& c) { c.ret(0); };
+  F["NSURLCache|setDiskCapacity:"] = [](Core& c) { c.ret(0); };
+  F["NSURLCache|cookiesForURL:"] = [](Core& c) { c.ret(0); };
+  // No keyed archive is read here, so the game starts with its defaults.
+  F["NSKeyedUnarchiver|unarchiveObjectWithFile:"] = [](Core& c) { c.ret(0); };
   F["NSMutableArray|removeAllObjects"] = [](Core& c) { c.mem.write32(c.cpu.r[0] + 4, 0); c.ret(0); };
+  F["NSArray|removeAllObjects"] = F["NSMutableArray|removeAllObjects"];
   // A path is split into parts and the file name is dropped from the end.
   F["NSMutableArray|removeLastObject"] = [](Core& c) {
     uint32_t self = c.cpu.r[0], n = c.mem.read32(self + 4);
@@ -485,9 +505,15 @@ void install_objc_hle_data(Fwd& F) {
     o.observer = c.oarg(0);
     o.sel = c.mem.cstring(c.oarg(1), 200);   // a SEL is its name in guest memory
     o.name = nsstring_read(c, c.oarg(2));
+    o.object = c.oarg(3);
     if (o.observer && !o.sel.empty()) c.notif_observers.push_back(o);
+    if (getenv("ASTRAL_NOTIFDBG"))
+      fprintf(stderr, "NOTIF add obs=%08x sel=%s name='%s' obj=%08x\n", o.observer, o.sel.c_str(), o.name.c_str(), o.object);
     c.ret(0);
   };
+  F["NSNotification|name"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 4)); };
+  F["NSNotification|object"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 8)); };
+  F["NSNotification|userInfo"] = [](Core& c) { c.ret(0); };
   F["NSNotificationCenter|removeObserver:"] = [](Core& c) { c.ret(0); };
   F["NSNotificationCenter|removeObserver:name:object:"] = [](Core& c) { c.ret(0); };
   F["NSNotificationCenter|postNotification:"] = [](Core& c) { c.ret(0); };
@@ -525,9 +551,19 @@ void install_objc_hle_data(Fwd& F) {
                         "MPMoviePlayerController|setUseApplicationAudioSession:", "MPMoviePlayerController|setCurrentPlaybackTime:"})
     F[n] = [](Core& c) { c.ret(0); };
   F["MPMoviePlayerController|view"] = [](Core& c) { c.ret(c.objc_new_object("UIView", 32)); };
+  // A real player sends the preload notice when the file is ready. MovieMgr
+  // waits for it before it calls play, so send it a few frames after the load.
+  F["MPMoviePlayerController|initWithContentURL:"] = [](Core& c) {
+    uint32_t self = c.cpu.r[0];
+    c.mem.write32(self + 4, c.oarg(0));   // -contentURL answers with this later
+    c.pending_notifs.push_back({(int)c.frames_run + 2, "MPMoviePlayerContentPreloadDidFinishNotification", false, self});
+    c.pending_notifs.push_back({(int)c.frames_run + 2, "MPMoviePlayerLoadStateDidChangeNotification", false, self});
+    c.ret(self);
+  };
+  F["MPMoviePlayerController|contentURL"] = [](Core& c) { c.ret(c.mem.read32(c.cpu.r[0] + 4)); };
   F["MPMoviePlayerController|play"] = [](Core& c) {
     // Report the finish a few frames later, the way the player would.
-    c.pending_notifs.push_back({(int)c.frames_run + 8, "MPMoviePlayerPlaybackDidFinishNotification", true});
+    c.pending_notifs.push_back({(int)c.frames_run + 8, "MPMoviePlayerPlaybackDidFinishNotification", false, c.cpu.r[0]});
     c.ret(0);
   };
   F["NSFileManager|defaultManager"] = [](Core& c) {
@@ -541,7 +577,49 @@ void install_objc_hle_data(Fwd& F) {
     struct stat st;
     c.ret((uint32_t)(stat((hp.empty() ? p : hp).c_str(), &st) == 0));
   };
+  F["NSFileManager|fileExistsAtPath:isDirectory:"] = [](Core& c) {
+    std::string p = nsstring_read(c, c.oarg(0));
+    std::string hp = host_path(c, p);
+    struct stat st;
+    bool ok = stat((hp.empty() ? p : hp).c_str(), &st) == 0;
+    if (uint32_t out = c.oarg(1)) c.mem.write32(out, (uint32_t)(ok && S_ISDIR(st.st_mode)));
+    if (getenv("ASTRAL_SELDBG")) fprintf(stderr, "fileExists '%s' host='%s' -> %d\n", p.c_str(), hp.c_str(), (int)ok);
+    c.ret(ok ? 1 : 0);
+  };
   F["NSFileManager|removeFileAtPath:handler:"] = [](Core& c) { c.ret(1); };
+  F["NSFileManager|removeItemAtPath:error:"] = [](Core& c) {
+    std::string p = nsstring_read(c, c.oarg(0));
+    std::string hp = host_path(c, p);
+    c.ret(remove((hp.empty() ? p : hp).c_str()) == 0 ? 1 : 0);
+  };
+  // A theme is a zip in the bundle: the SDK makes a local copy of its files
+  // before it reads them, so directory work must go to the host.
+  F["NSFileManager|createDirectoryAtPath:withIntermediateDirectories:attributes:error:"] = [](Core& c) {
+    std::string p = nsstring_read(c, c.oarg(0));
+    std::string hp = host_path(c, p);
+    std::string cur;
+    for (size_t i = 0; i <= hp.size(); i++) {
+      if (i == hp.size() || hp[i] == '/') {
+        cur = hp.substr(0, i);
+        if (!cur.empty()) mkdir(cur.c_str(), 0755);
+      }
+    }
+    c.ret(1);
+  };
+  F["NSFileManager|contentsOfDirectoryAtPath:error:"] = [](Core& c) {
+    std::string p = nsstring_read(c, c.oarg(0));
+    std::string hp = host_path(c, p);
+    std::vector<uint32_t> names;
+    if (DIR* d = opendir((hp.empty() ? p : hp).c_str())) {
+      while (dirent* e = readdir(d)) {
+        std::string n = e->d_name;
+        if (n == "." || n == "..") continue;
+        names.push_back(nsstring(c, n));
+      }
+      closedir(d);
+    }
+    c.ret(nsarray(c, names));
+  };
   // ---- touch event plumbing (synthetic touches injected by the run loop)
   uint32_t touch_set = 0, touch_ui = 0;      // NSSet and UITouch objects
   F["NSSet|count"] = [](Core& c) { c.ret(1); };

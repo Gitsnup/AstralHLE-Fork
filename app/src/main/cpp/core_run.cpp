@@ -53,10 +53,14 @@ bool Core::dispatch_trap() {
     if (env_trace && objc_trace.size() < 3000) objc_trace.push_back("sel:" + mem.cstring(sel, 80));
     if (getenv("ASTRAL_MSGS")) msg_import = name;
     int r = objc_send(self, sel, start);
+    if (getenv("ASTRAL_TRAPDBG"))
+      fprintf(stderr, "TRAP %s self=%08x sel=%s lr=%08x sp=%08x r=%d stop=%d reason='%s'\n", name.c_str(), self,
+              mem.cstring(sel, 80).c_str(), cpu.r[14], cpu.r[13], r, (int)stop_after_hle, stop_reason.c_str());
     if (r == 0 || exited) return false;
     if (r == 2) return true;   // jumped into a guest IMP: run it, lr still points at the caller
     if (stop_after_hle) { stop_after_hle = false; return false; }
     cpu.return_from_trap();
+    if (getenv("ASTRAL_TRAPDBG")) fprintf(stderr, "TRAPRET pc=%08x thumb=%d stop=%d\n", cpu.r[15], (int)cpu.thumb, (int)stop_after_hle);
     return true;
   }
   // One cache entry per trap: a C call then costs a vector index, not a string
