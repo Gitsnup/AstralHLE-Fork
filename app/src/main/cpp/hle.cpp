@@ -470,6 +470,18 @@ void install_hle(Core& core) {
   // The random state belongs to the Core: a second run starts from 1 again.
   F["_srand"] = [](Core& c) { c.rand_state = c.arg(0); }; F["_srandom"] = F["_srand"];
   F["_rand"] = [](Core& c) { c.rand_state = c.rand_state * 1103515245u + 12345u; c.ret((c.rand_state >> 8) & 0x7FFFFFFF); }; F["_random"] = F["_rand"];
+  // arc4random uses the same seeded state, so a run repeats. Games make level
+  // decoration (stars, particles) from it right after a level starts.
+  F["_arc4random"] = [](Core& c) {
+    c.rand_state = c.rand_state * 1103515245u + 12345u;
+    c.ret(((c.rand_state >> 8) & 0xFFFFFF) | ((c.rand_state & 0xFF) << 24));
+  };
+  F["_arc4random_uniform"] = [](Core& c) {
+    uint32_t n = c.arg(0);
+    if (!n) { c.ret(0); return; }
+    c.rand_state = c.rand_state * 1103515245u + 12345u;
+    c.ret(((c.rand_state >> 8) & 0x7FFFFFFF) % n);
+  };
 
   // ---------------------------------------------------------------- OpenAL
   // There is no sound device behind this: the audio engine mixes the streams

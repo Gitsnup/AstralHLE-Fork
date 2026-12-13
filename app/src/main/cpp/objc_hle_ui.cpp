@@ -175,7 +175,14 @@ bool Core::run_frame() {
     if (repeats) keep.push_back(t);   // one-shot timers are removed
     if (exited) break;
   }
+  // A game can start a timer from inside another timer's callback, as CTR does
+  // when it hands the loop to a new controller. Keep those: replacing the list
+  // with the old snapshot lost them, and the game then never updated again.
+  std::vector<uint32_t> added;
+  for (uint32_t t : ns_timers)
+    if (std::find(timers.begin(), timers.end(), t) == timers.end()) added.push_back(t);
   ns_timers = keep;
+  ns_timers.insert(ns_timers.end(), added.begin(), added.end());
   if (shot_frame >= 0 && (int)frames_run == shot_frame) {
     if (gl_dump_png(*this, shot_path.c_str())) log += "\n[screenshot] wrote " + shot_path + " at frame " + std::to_string(frames_run);
     else log += "\n[screenshot] FAILED writing " + shot_path;

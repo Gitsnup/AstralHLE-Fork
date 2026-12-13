@@ -252,6 +252,23 @@ void install_objc_hle(Core& core) {
     size_t p = s.find_last_of('/');
     c.ret(nsstring(c, p == std::string::npos ? s : s.substr(p + 1)));
   };
+  // A loader splits "level.xml" into a base name and an extension, then asks
+  // the bundle for the pair. A nil answer here made it read the bundle folder
+  // itself, so the level data never arrived and the loader never finished.
+  F["NSString|pathExtension"] = [](Core& c) {
+    std::string s = nsstring_read(c, c.cpu.r[0]);
+    size_t slash = s.find_last_of('/');
+    size_t dot = s.find_last_of('.');
+    if (dot == std::string::npos || (slash != std::string::npos && dot < slash)) { c.ret(nsstring(c, "")); return; }
+    c.ret(nsstring(c, s.substr(dot + 1)));
+  };
+  F["NSString|stringByDeletingPathExtension"] = [](Core& c) {
+    std::string s = nsstring_read(c, c.cpu.r[0]);
+    size_t slash = s.find_last_of('/');
+    size_t dot = s.find_last_of('.');
+    if (dot != std::string::npos && (slash == std::string::npos || dot > slash)) s.erase(dot);
+    c.ret(nsstring(c, s));
+  };
   F["NSString|getCharacters:"] = [](Core& c) {   // UTF-16 text into a caller buffer
     std::string s = nsstring_read(c, c.cpu.r[0]);
     uint32_t p = c.oarg(0);
@@ -360,6 +377,8 @@ void install_objc_hle(Core& core) {
   // ---- NSData
   F["NSData|dataWithContentsOfFile:"] = [](Core& c) { c.ret(read_file_as_nsdata(c, nsstring_read(c, c.oarg(0)))); };
   F["NSData|dataWithContentsOfFile:options:error:"] = F["NSData|dataWithContentsOfFile:"];
+  F["NSMutableData|dataWithContentsOfFile:"] = F["NSData|dataWithContentsOfFile:"];
+  F["NSMutableData|dataWithContentsOfFile:options:error:"] = F["NSData|dataWithContentsOfFile:"];
   F["NSString|stringWithContentsOfFile:encoding:error:"] = [](Core& c) {
     std::string p = host_path(c, nsstring_read(c, c.oarg(0)));
     std::ifstream f(p, std::ios::binary);
