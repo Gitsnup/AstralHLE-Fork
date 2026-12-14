@@ -23,6 +23,10 @@ void setup_core(astral::Core& core, const std::string& exe, const char* dev, con
   }
   if (ramLimitMb > 0) core.ram_limit_mb = (uint32_t)ramLimitMb;
   core.force_run = (forceRun == JNI_TRUE);
+  // The app runs like the headless harness: a guest assertion must be logged and
+  // left behind, not end the session. With force run off it still stops after a
+  // few repeats, so a stuck game cannot spin.
+  core.assert_nonfatal = core.force_run;
   astral::prepare_sandbox(core);
 }
 

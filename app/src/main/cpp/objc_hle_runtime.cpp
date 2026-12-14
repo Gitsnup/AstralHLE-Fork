@@ -32,19 +32,23 @@ namespace astral {
 // The last exception the guest threw. A run that ends in std::terminate is
 // then reported with the type and the place, not as a write to address 0.
 
-// The exception table and the type table are link-time data. When guest memory
-// has lost that data (a segment that did not arrive), the same bytes are still
-// in the file image, so the handler of a throw is still known.
+// The exception table and the type table are link-time data and never change
+// at run time, so the file image is the copy to trust: a game that writes over
+// its __DATA (or a page that did not arrive) must not change which handler a
+// throw finds. Memory is the fallback for addresses the image does not cover.
 static uint8_t eh_r8(Core& c, uint32_t a) {
-  if (c.eh_from_image) { uint8_t v = 0; if (c.image_read(a, 1, &v)) return v; }
+  uint8_t v = 0;
+  if (c.image_read(a, 1, &v)) return v;
   return c.mem.read8(a);
 }
 static uint16_t eh_r16(Core& c, uint32_t a) {
-  if (c.eh_from_image) { uint16_t v = 0; if (c.image_read(a, 2, &v)) return v; }
+  uint16_t v = 0;
+  if (c.image_read(a, 2, &v)) return v;
   return c.mem.read16(a);
 }
 static uint32_t eh_r32(Core& c, uint32_t a) {
-  if (c.eh_from_image) { uint32_t v = 0; if (c.image_read(a, 4, &v)) return v; }
+  uint32_t v = 0;
+  if (c.image_read(a, 4, &v)) return v;
   return c.mem.read32(a);
 }
 // True when the file image itself holds only zeros for these bytes: a table
@@ -67,8 +71,10 @@ static uint32_t eh_uleb(Core& c, uint32_t& p) {
   }
 }
 static int32_t eh_sleb(Core& c, uint32_t& p) {
-  int32_t r = 0; int sh = 0; uint8_t b;
+  int32_t r = 0; int sh = 0; uint8_t b = 0;
   do { b = eh_r8(c, p++); r |= (int32_t)(b & 0x7f) << sh; sh += 7; } while (b & 0x80);
+  // The last group carries the sign: a filter of -1 must read as -1, not 127.
+  if (sh < 32 && (b & 0x40)) r |= -(1 << sh);
   return r;
 }
 // One DW_EH_PE encoded value; FIELD is the address it is stored at.
