@@ -9,6 +9,7 @@
 #include "objc_internal.h"
 #include <zlib.h>
 #include <algorithm>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -130,6 +131,8 @@ int main(int argc, char** argv) {
   std::vector<astral::Core::TouchEvent> touches;
   std::vector<std::string> watch;
   bool force_run = false;
+  bool sound_test = false;   // --soundtest: drain the mixer like the app and report what came out
+  std::string audio_out;     // --audio-out: write the mixed sound to a WAV file
   for (int i = 1; i < argc; i++) {
     std::string a = argv[i];
     if (a == "--dir" && i + 1 < argc) { extract_dir = argv[++i]; continue; }
@@ -174,11 +177,14 @@ int main(int argc, char** argv) {
     }
     if (a == "--watch-ivar" && i + 1 < argc) { watch.push_back(argv[++i]); continue; }
     if (a == "--force") { force_run = true; continue; }
+    if (a == "--soundtest") { sound_test = true; continue; }
+    if (a == "--audio-out" && i + 1 < argc) { audio_out = argv[++i]; continue; }
     if (a == "-h" || a == "--help") {
       fprintf(stderr, "usage: %s <game.ipa> [max_instructions] [--dir <extract_dir>] [--frames N] "
+                      "[--soundtest] [--audio-out file.wav] "
                       "[--touch frame,x,y] [--drag frame,x0,y0,x1,y1[,steps]] [--screenshot out.png] "
                       "[--screenshot2 frame,out.png] [--fb WxH] "
-                      "[--watch-ivar name] [--force]\n", argv[0]);
+                      "[--watch-ivar name] [--force] [--soundtest] [--audio-out file.wav]\n", argv[0]);
       return 1;
     }
     if (ipa.empty()) ipa = a;
@@ -298,12 +304,77 @@ int main(int argc, char** argv) {
   astral::prepare_sandbox(core);
   if (session) {
     // The app's path: boot, then one frame per call, and show what the app shows.
+    // --soundtest asks the sound calls to name themselves, so a silent game shows why.
+    if ((sound_test || !audio_out.empty()) && !getenv("ASTRAL_AUDDBG")) setenv("ASTRAL_AUDDBG", "1", 0);
     bool ok = core.start_session(exe_path, max_insns);
     printf("Session start: %s\n", ok ? "ok" : "failed");
-    for (uint32_t i = 0; i < frames && !core.exited; i++) core.step_frame();
+    // The app drains the mixer from its own thread every frame. Do the same here,
+    // or the ring fills with the first seconds and the mixer stops.
+    const bool capture_audio = sound_test || !audio_out.empty();
+    std::vector<int16_t> heard;
+    std::vector<int16_t> abuf(4096);
+    for (uint32_t i = 0; i < frames && !core.exited; i++) {
+      core.step_frame();
+      if (capture_audio)
+        for (uint32_t n; (n = core.audio.read(abuf.data(), (uint32_t)abuf.size())) > 0;)
+          heard.insert(heard.end(), abuf.begin(), abuf.begin() + n);
+    }
     printf("Session: %u frame(s), GL draws %llu, UI frames %llu, instructions %llu\n", core.frames_run,
            (unsigned long long)core.gl_draws, (unsigned long long)core.ui_frames, (unsigned long long)core.cpu.icount);
     printf("Stop: %s\n", core.stop_reason.empty() ? "(running)" : core.stop_reason.c_str());
+    if (capture_audio) {
+      uint32_t peak = 0;
+      uint64_t non_zero = 0;
+      double sumsq = 0;
+      for (int16_t v : heard) {
+        int a = v < 0 ? -v : v;
+        if ((uint32_t)a > peak) peak = (uint32_t)a;
+        if (v) non_zero++;
+        sumsq += (double)v * (double)v;
+      }
+      const double seconds = (double)(heard.size() / 2) / (double)astral::AudioEngine::kRate;
+      const double rms = heard.empty() ? 0.0 : std::sqrt(sumsq / (double)heard.size());
+      printf("Sound: %llu frame(s) mixed, %llu voice(s) started, mixer peak %d\n",
+             (unsigned long long)core.audio.mixed_frames(), (unsigned long long)core.audio.voices_started(), core.audio.peak());
+      if (sound_test)
+        printf("Sound test: %s  (%.2f s captured, peak %u, %llu of %zu samples non-zero, rms %.0f)\n",
+               peak ? "PASS, the mixer made sound" : "FAIL, the mixer made silence", seconds, peak,
+               (unsigned long long)non_zero, heard.size(), rms);
+      for (size_t p = 0; (p = core.log.find("[audio]", p)) != std::string::npos;) {
+        size_t e = core.log.find('\n', p);
+        printf("  %s\n", core.log.substr(p, e == std::string::npos ? std::string::npos : e - p).c_str());
+        if (e == std::string::npos) break;
+        p = e + 1;
+      }
+      if (!audio_out.empty()) {
+        FILE* f = fopen(audio_out.c_str(), "wb");
+        const uint32_t bytes = (uint32_t)(heard.size() * 2);
+        if (f) {
+          uint8_t h[44] = {};
+          std::memcpy(h, "RIFF", 4);
+          std::memcpy(h + 8, "WAVEfmt ", 8);
+          h[16] = 16; h[20] = 1;
+          h[22] = (uint8_t)astral::AudioEngine::kChannels;
+          h[24] = (uint8_t)astral::AudioEngine::kRate;
+          h[25] = (uint8_t)(astral::AudioEngine::kRate >> 8);
+          h[26] = (uint8_t)(astral::AudioEngine::kRate >> 16);
+          h[27] = (uint8_t)(astral::AudioEngine::kRate >> 24);
+          const uint32_t byte_rate = astral::AudioEngine::kRate * astral::AudioEngine::kChannels * 2;
+          h[28] = (uint8_t)byte_rate; h[29] = (uint8_t)(byte_rate >> 8); h[30] = (uint8_t)(byte_rate >> 16); h[31] = (uint8_t)(byte_rate >> 24);
+          h[32] = (uint8_t)(astral::AudioEngine::kChannels * 2);
+          h[34] = 16;
+          std::memcpy(h + 36, "data", 4);
+          const uint32_t riff = 36 + bytes;
+          for (int k = 0; k < 4; k++) { h[4 + k] = (uint8_t)(riff >> (8 * k)); h[40 + k] = (uint8_t)(bytes >> (8 * k)); }
+          fwrite(h, 1, 44, f);
+          if (bytes) fwrite(heard.data(), 1, bytes, f);
+          fclose(f);
+          printf("Sound file: %s\n", audio_out.c_str());
+        } else {
+          printf("Sound file FAILED: %s\n", audio_out.c_str());
+        }
+      }
+    }
     if (!shot_path.empty()) {
       fs::path sp(shot_path);
       if (sp.has_parent_path()) fs::create_directories(sp.parent_path(), ec);

@@ -19,11 +19,16 @@ namespace {
 void wr64(Core& c, uint32_t addr, uint64_t v) { c.mem.write32(addr, (uint32_t)v); c.mem.write32(addr + 4, (uint32_t)(v >> 32)); }
 void wrf64(Core& c, uint32_t addr, double d) { uint64_t b; std::memcpy(&b, &d, 8); wr64(c, addr, b); }
 
-// A path from an NSString or an NSURL (the file path is its first ivar).
+// A path from an NSString or an NSURL. An NSURL keeps an NSString in its first
+// ivar, so reading the object as a string gives garbage: the path map is the
+// answer for every URL this core made.
 std::string url_path(Core& c, uint32_t url) {
-  std::string p = nsstring_read(c, url);
-  if (p.empty()) p = nsstring_read(c, c.mem.read32(url + 4));
-  return p;
+  if (!url) return std::string();
+  auto it = c.url_paths.find(url);
+  if (it != c.url_paths.end()) return it->second;
+  std::string p = nsstring_read(c, c.mem.read32(url + 4));
+  if (!p.empty()) return p;
+  return nsstring_read(c, url);
 }
 
 std::shared_ptr<AudioClip> clip_from_guest(Core& c, uint32_t data, uint32_t size, uint32_t channels, uint32_t bits) {
@@ -69,6 +74,15 @@ int play_clip(Core& c, const std::shared_ptr<AudioClip>& clip, float gain, bool 
 
 // ASTRAL_AUDDBG=1: name the sound call that ran, so a silent game can be traced.
 bool aud_dbg() { static const bool on = getenv("ASTRAL_AUDDBG") != nullptr; return on; }
+// An AudioFile property id is four characters: 'dfmt', 'bcnt' and so on.
+std::string fourcc(uint32_t v) {
+  std::string s;
+  for (int i = 3; i >= 0; i--) {
+    char ch = (char)((v >> (8 * i)) & 0xff);
+    s += (ch >= 32 && ch < 127) ? ch : '?';
+  }
+  return s;
+}
 void aud_note(Core& c, const std::string& s) { if (aud_dbg()) c.log += "\n[audio] " + s; }
 
 }  // namespace
@@ -128,10 +142,16 @@ void install_objc_hle_audio(Fwd& F) {
     else if (format == AL_FORMAT_MONO8) { ch = 1; bits = 8; }
     auto clip = clip_from_guest(c, data, size, ch, bits);
     clip->rate = freq ? freq : 44100;
+    // Bytes that came from AudioFileReadBytes keep the file's own rate and
+    // channel count. A game with a stereo OpenAL device uploads a mono file's
+    // bytes unchanged and still calls them stereo.
+    auto known = c.audio_bytes.find(data);
+    if (known != c.audio_bytes.end() && known->second && known->second->pcm.size() * 2 == size) clip = known->second;
     c.al_buffers[buf] = clip;
     aud_note(c, "alBufferData buffer=" + std::to_string(buf) + " format=" + hex(format) + " data=" + hex(data) +
-             " size=" + std::to_string(size) + " freq=" + std::to_string(freq) + " -> " + std::to_string(ch) +
-             " ch, " + std::to_string(clip->frames()) + " frames from " + c.symbol_near(c.cpu.r[14] & ~1u));
+             " size=" + std::to_string(size) + " freq=" + std::to_string(freq) + " -> " + std::to_string(clip->channels) +
+             " ch, " + std::to_string(clip->frames()) + " frames, " + std::to_string(clip->rate) + " Hz from " +
+             c.symbol_near(c.cpu.r[14] & ~1u));
     c.ret(0);
   };
   F["_alBufferDataStatic"] = F["_alBufferData"];
@@ -261,17 +281,20 @@ void install_objc_hle_audio(Fwd& F) {
   F["_AudioFileClose"] = [](Core& c) { c.audio_files.erase(c.arg(0)); c.ret(0); };
   F["_AudioFileGetPropertyInfo"] = [](Core& c) {
     static const uint32_t kdfmt = 0x64666d74u, kbcnt = 0x62636e74u, kedur = 0x65647572u, kpkis = 0x706b6973u;
+    static const uint32_t kpkub = 0x706b7562u, kpsze = 0x70737a65u, kpcnt = 0x70636e74u, koptm = 0x6f70746du;
     uint32_t prop = c.arg(1), size = 0;
     if (prop == kdfmt) size = 36;
     else if (prop == kbcnt) size = 4;
     else if (prop == kedur) size = 8;
     else if (prop == kpkis) size = 8;
+    else if (prop == kpkub || prop == kpsze || prop == kpcnt || prop == koptm) size = 4;
     c.mem.write32(c.arg(2), size);
     if (c.arg(3)) c.mem.write32(c.arg(3), 0);
     c.ret(0);
   };
   F["_AudioFileGetProperty"] = [](Core& c) {
     static const uint32_t kdfmt = 0x64666d74u, kbcnt = 0x62636e74u, kedur = 0x65647572u;
+    static const uint32_t kpkub = 0x706b7562u, kpsze = 0x70737a65u, kpcnt = 0x70636e74u, koptm = 0x6f70746du;
     auto it = c.audio_files.find(c.arg(0));
     if (it == c.audio_files.end() || !c.arg(3)) { c.ret(-43); return; }
     const Core::AudioFileInfo& af = it->second;
@@ -293,19 +316,40 @@ void install_objc_hle_audio(Fwd& F) {
       double dur = af.clip && af.sample_rate ? (double)af.clip->frames() / af.sample_rate : 0.0;
       wrf64(c, c.arg(3), dur);
       c.ret(0);
+    } else if ((prop == kpkub || prop == kpsze) && size >= 4) {
+      // One frame is one packet after decoding, and it never exceeds this.
+      c.mem.write32(c.arg(3), af.bytes_per_frame);
+      c.ret(0);
+    } else if (prop == kpcnt && size >= 4) {
+      c.mem.write32(c.arg(3), af.clip ? af.clip->frames() : 0);
+      c.ret(0);
+    } else if (prop == koptm && size >= 4) {
+      c.mem.write32(c.arg(3), 1);
+      c.ret(0);
     } else {
+      aud_note(c, "property '" + fourcc(prop) + "' not handled (size " + std::to_string(size) + ")");
       c.ret(-43);   // kAudioFileUnsupportedPropertyError
     }
   };
   F["_AudioFileReadBytes"] = [](Core& c) {
-    // The whole sound as bytes. A decoded clip gives its 16-bit samples.
+    // AudioFileReadBytes(file, SInt64 inStartingByte, UInt32 *ioNumBytes, void *out).
+    // The 64-bit start takes the r2:r3 pair and r1 is padding, so the two
+    // pointers are the first two stack words. Reading them from r3 and r4 gave
+    // the high half of the start offset (always 0): every sound was empty.
     auto it = c.audio_files.find(c.arg(0));
-    uint32_t want = c.mem.read32(c.arg(3));
+    const uint32_t size_ptr = c.arg(4), out = c.arg(5);
+    const uint64_t start = (uint64_t)c.arg(2) | ((uint64_t)c.arg(3) << 32);
     uint32_t have = (it != c.audio_files.end() && it->second.clip) ? (uint32_t)it->second.clip->pcm.size() * 2 : 0;
-    uint32_t n = std::min(want, have);
-    if (n && c.arg(4)) c.mem.write_bytes(c.arg(4), it->second.clip->pcm.data(), n);
-    c.mem.write32(c.arg(3), n);
-    aud_note(c, "readBytes want=" + std::to_string(want) + " gave=" + std::to_string(n));
+    uint32_t from = start >= have ? have : (uint32_t)start;
+    uint32_t want = size_ptr ? c.mem.read32(size_ptr) : 0;
+    uint32_t n = std::min(want, have - from);
+    if (n && out && it != c.audio_files.end() && it->second.clip) {
+      c.mem.write_bytes(out, (const uint8_t*)it->second.clip->pcm.data() + from, n);
+      c.audio_bytes[out] = it->second.clip;   // alBufferData reuses these bytes
+    }
+    if (size_ptr) c.mem.write32(size_ptr, n);
+    aud_note(c, "readBytes start=" + std::to_string((unsigned long long)start) + " want=" + std::to_string(want) +
+             " gave=" + std::to_string(n));
     c.ret(0);
   };
   F["_AudioFileReadPackets"] = [](Core& c) {
@@ -354,14 +398,17 @@ void install_objc_hle_audio(Fwd& F) {
     uint32_t size = c.arg(1), out = c.arg(2);
     uint32_t data = c.guest_alloc(size ? size : 1);
     uint32_t buf = c.guest_alloc(32);
-    c.mem.write32(buf, 0);                 // userData
-    c.mem.write32(buf + 4, size);          // mAudioDataBytesCapacity
-    c.mem.write32(buf + 8, data);          // mAudioData
-    c.mem.write32(buf + 12, 0);            // mAudioDataByteSize
-    c.mem.write32(buf + 16, 0);            // mPacketDescriptions
-    c.mem.write32(buf + 20, 0);            // mPacketDescriptionCapacity
+    // AudioQueueBuffer, in the order the header gives it: the capacity, the
+    // data pointer, the byte size the game fills in, then the user data.
+    c.mem.write32(buf, size);              // mAudioDataBytesCapacity
+    c.mem.write32(buf + 4, data);          // mAudioData
+    c.mem.write32(buf + 8, 0);             // mAudioDataByteSize (the game sets it)
+    c.mem.write32(buf + 12, 0);            // mUserData
+    c.mem.write32(buf + 16, 0);            // mPacketDescriptionCapacity
+    c.mem.write32(buf + 20, 0);            // mPacketDescriptions
     c.mem.write32(buf + 24, 0);            // mPacketDescriptionCount
     c.mem.write32(out, buf);
+    aud_note(c, "queue buffer " + hex(buf) + " capacity " + std::to_string(size));
     c.ret(0);
   };
   F["_AudioQueueEnqueueBuffer"] = [&](Core& c) {
@@ -369,7 +416,8 @@ void install_objc_hle_audio(Fwd& F) {
     auto it = c.audio_queues.find(aq);
     if (it == c.audio_queues.end() || !buf) { c.ret(0); return; }
     Core::AudioQueueState& q = it->second;
-    uint32_t size = c.mem.read32(buf + 12), data = c.mem.read32(buf + 8);
+    uint32_t size = c.mem.read32(buf + 8), data = c.mem.read32(buf + 4);
+    aud_note(c, "enqueue call " + hex(aq) + " buf " + hex(buf) + " size " + std::to_string(size) + " data " + hex(data));
     uint32_t bpf = q.bytes_per_frame ? q.bytes_per_frame : 2 * (q.channels ? q.channels : 1);
     uint32_t bits = q.bits ? q.bits : 16;
     if (size && data) {

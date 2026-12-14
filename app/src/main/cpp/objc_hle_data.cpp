@@ -546,8 +546,10 @@ void install_objc_hle_data(Fwd& F) {
   };
   // ---- NSURL: a path the game passes to a movie player or a file loader
   F["NSURL|fileURLWithPath:"] = [](Core& c) {
+    std::string path = nsstring_read(c, c.oarg(0));
     uint32_t u = c.objc_new_object("NSURL", 12);
-    c.mem.write32(u + 4, nsstring(c, nsstring_read(c, c.oarg(0))));
+    c.mem.write32(u + 4, nsstring(c, path));
+    c.url_paths[u] = path;   // the path as text, for the code that opens the file
     c.ret(u);
   };
   F["NSURL|fileURLWithPath:isDirectory:"] = F["NSURL|fileURLWithPath:"];
@@ -775,6 +777,7 @@ void install_objc_hle_data(Fwd& F) {
     std::string path = c.mem.cstring(c.arg(1), c.arg(2) ? c.arg(2) : 4096);
     uint32_t obj = c.objc_new_object("CFURL", 8);
     c.mem.write32(obj + 4, c.alloc_cstr(path));
+    c.url_paths[obj] = path;
     c.ret(obj);
   };
   F["_CFURLGetFileSystemRepresentation"] = [](Core& c) {

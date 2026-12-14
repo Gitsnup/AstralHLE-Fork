@@ -255,6 +255,13 @@ class Core {
   std::unordered_map<uint32_t, AlSource> al_sources;
   std::unordered_map<uint32_t, std::shared_ptr<AudioClip>> sound_ids;
   uint32_t next_sound_id = 1;
+  // A URL object (NSURL or CFURL) -> the path it was made from. The game hands
+  // these to AudioFileOpenURL, AudioServices and AVAudioPlayer, and the path
+  // is not always in the first ivar, so keep it here.
+  std::unordered_map<uint32_t, std::string> url_paths;
+  // A guest buffer that AudioFileReadBytes filled -> the clip it came from, so
+  // alBufferData can use the file's own rate and channel count.
+  std::unordered_map<uint32_t, std::shared_ptr<AudioClip>> audio_bytes;
   std::unordered_map<uint32_t, std::shared_ptr<AudioClip>> av_players;   // AVAudioPlayer object -> its sound
   std::unordered_map<uint32_t, int> av_voices;
   std::unordered_map<std::string, HleFn> objc_methods;           // "Class|selector" -> HLE implementation

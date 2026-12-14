@@ -49,6 +49,45 @@ int16_t to_s16(const uint8_t* p, uint32_t bits, bool is_float, bool big_endian, 
   return 0;
 }
 
+namespace {
+// IMA ADPCM step and index tables, as in the IMA reference algorithm.
+const int16_t kImaStep[89] = {
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66,
+    73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449,
+    494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272,
+    2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493,
+    10442, 11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767};
+const int8_t kImaIndex[16] = {-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8};
+
+// Apple IMA4: one 34-byte packet holds 64 samples of one channel. The header
+// packs the first sample in the top 9 bits and the step index in the low 7.
+// The low nibble of each byte comes first.
+void decode_ima4_packet(const uint8_t* p, int16_t* out) {
+  const uint16_t header = (uint16_t)((p[0] << 8) | p[1]);
+  int index = header & 0x7f;
+  if (index > 88) index = 88;
+  int32_t pred = (int32_t)(int16_t)((header >> 7) << 7);
+  int step = kImaStep[index];
+  for (int b = 0; b < 32; b++) {
+    for (int half = 0; half < 2; half++) {
+      const int nib = (p[2 + b] >> (half * 4)) & 0xf;
+      int diff = step >> 3;
+      if (nib & 4) diff += step;
+      if (nib & 2) diff += step >> 1;
+      if (nib & 1) diff += step >> 2;
+      pred += (nib & 8) ? -diff : diff;
+      if (pred > 32767) pred = 32767;
+      if (pred < -32768) pred = -32768;
+      out[b * 2 + half] = (int16_t)pred;
+      index += kImaIndex[nib];
+      if (index < 0) index = 0;
+      if (index > 88) index = 88;
+      step = kImaStep[index];
+    }
+  }
+}
+}  // namespace
+
 bool decode_wav(const std::vector<uint8_t>& d, AudioClip& out) {
   if (d.size() < 44 || std::memcmp(d.data(), "RIFF", 4) != 0 || std::memcmp(d.data() + 8, "WAVE", 4) != 0) return false;
   uint32_t rate = 0, channels = 0, bits = 0;
@@ -85,13 +124,15 @@ bool decode_wav(const std::vector<uint8_t>& d, AudioClip& out) {
   return false;
 }
 
-// Apple's Core Audio Format. The sound files in old games are uncompressed
-// ('lpcm') 16-bit; this reads the header and every common sample layout.
+// Apple's Core Audio Format. The sound files in old games are 'lpcm' in every
+// common sample layout, or Apple IMA4, the 4:1 compressed form that most of
+// them use for music and effects.
 bool decode_caf(const std::vector<uint8_t>& d, AudioClip& out) {
   if (d.size() < 8 || std::memcmp(d.data(), "caff", 4) != 0) return false;
   size_t i = 8;
   uint32_t rate = 0, channels = 0, bits = 0, flags = 0;
-  bool have_desc = false;
+  uint32_t bytes_per_packet = 0, frames_per_packet = 1;
+  bool have_desc = false, ima4 = false;
   while (i + 12 <= d.size()) {
     uint32_t chunk = be32(d.data() + i);
     uint64_t size = ((uint64_t)be32(d.data() + i + 4) << 32) | be32(d.data() + i + 8);
@@ -109,18 +150,38 @@ bool decode_caf(const std::vector<uint8_t>& d, AudioClip& out) {
       flags = be32(d.data() + body + 12);
       channels = be32(d.data() + body + 24);
       bits = be32(d.data() + body + 28);
-      if (std::strcmp(fmt, "lpcm") != 0) return false;   // compressed CAF is not supported
+      bytes_per_packet = be32(d.data() + body + 16);
+      frames_per_packet = be32(d.data() + body + 20);
+      ima4 = std::strcmp(fmt, "ima4") == 0;
+      if (!ima4 && std::strcmp(fmt, "lpcm") != 0) return false;   // other codecs are not supported
       have_desc = true;
     } else if (!std::strcmp(name, "data") && have_desc) {
       size_t start = body + 4;   // 4-byte edit count
       if (start > body + size) return false;
       size_t take = (size_t)(body + size) - start;
-      if (!rate || !channels || !bits) return false;
+      if (!rate || !channels) return false;
+      out.rate = rate;
+      out.channels = channels;
+      if (ima4) {
+        // One packet is 34 bytes per channel, channel after channel, and holds
+        // frames_packet samples of each.
+        const uint32_t fpp = frames_per_packet ? frames_per_packet : 64;
+        const size_t packet_bytes = bytes_per_packet ? bytes_per_packet : (size_t)34 * channels;
+        if (!packet_bytes || fpp > 64) return false;
+        int16_t decoded[64];
+        std::vector<int16_t> pkt((size_t)fpp * channels);
+        for (size_t off = 0; off + packet_bytes <= take; off += packet_bytes) {
+          for (uint32_t ch = 0; ch < channels; ch++) {
+            decode_ima4_packet(d.data() + start + off + (size_t)ch * 34, decoded);
+            for (uint32_t f = 0; f < fpp; f++) pkt[(size_t)f * channels + ch] = decoded[f];
+          }
+          out.pcm.insert(out.pcm.end(), pkt.begin(), pkt.end());
+        }
+        return !out.pcm.empty();
+      }
       uint32_t bytes_per = bits / 8, frame_bytes = bytes_per * channels;
       if (!frame_bytes) return false;
       bool is_float = (flags & 1) != 0, big = (flags & 2) != 0;
-      out.rate = rate;
-      out.channels = channels;
       for (size_t off = 0; off + frame_bytes <= take; off += frame_bytes)
         for (uint32_t ch = 0; ch < channels; ch++)
           out.pcm.push_back(to_s16(d.data() + start + off + ch * bytes_per, bits, is_float, big, true));
