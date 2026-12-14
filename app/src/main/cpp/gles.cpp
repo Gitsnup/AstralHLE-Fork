@@ -281,26 +281,26 @@ static void fill_tri(GlCtx& g, const Vtx& a, const Vtx& b, const Vtx& c, const G
   const bool std_blend = g.blend && g.blend_src == 0x302 && g.blend_dst == 0x303;
   // GL_ONE / GL_ONE_MINUS_SRC_ALPHA: the mode a premultiplied texture uses.
   const bool pm_blend = g.blend && g.blend_src == 1 && g.blend_dst == 0x303;
-  // u, v and the vertex colour are affine in x and y, so each one costs one
-  // add per pixel instead of the three-way blend the loop did before.
-  const float ua = a.u - c.u, ub = b.u - c.u, va = a.v - c.v, vb = b.v - c.v;
-  const float dudx = ua * l0x + ub * l1x, dvdx = va * l0x + vb * l1x;
-  const float dra = a.r - c.r, dga = a.g - c.g, dba = a.b - c.b, daa = a.a - c.a;
-  const float drb = b.r - c.r, dgb = b.g - c.g, dbb = b.b - c.b, dab = b.a - c.a;
+  // The vertex weight sum is kept as the old code wrote it (l2 = 1 - l0 - l1).
+  // An affine step of u, v and the colour is faster, but it rounds the last
+  // bit of a texel differently, and Cut the Rope Lite then draws a few
+  // thousand pixels one level off and flips some texel edges.
   const GlTexture* t = tex;
   for (int y = y0; y <= y1; y++) {
     const float dxc = x0 + 0.5f - c.x, dyc = y + 0.5f - c.y;
     float l0 = l0x * dxc + l0y * dyc;
     float l1 = l1x * dxc + l1y * dyc;
-    float u = c.u + ua * l0 + ub * l1, v = c.v + va * l0 + vb * l1;
+
     uint32_t* row = g.fb.data() + (size_t)y * g.fb_w;
-    for (int x = x0; x <= x1; x++, l0 += l0x, l1 += l1x, u += dudx, v += dvdx) {
-      if (l0 < -0.001f || l1 < -0.001f || l0 + l1 > 1.001f) continue;
+    for (int x = x0; x <= x1; x++, l0 += l0x, l1 += l1x) {
+      float l2 = 1 - l0 - l1;
+      if (l0 < -0.001f || l1 < -0.001f || l2 < -0.001f) continue;
+      float u = a.u * l0 + b.u * l1 + c.u * l2, v = a.v * l0 + b.v * l1 + c.v * l2;
       float cr, cg, cb, ca;
       if (uniform) { cr = fr; cg = fg; cb = fb; ca = fa; }
       else {
-        cr = c.r + dra * l0 + drb * l1; cg = c.g + dga * l0 + dgb * l1;
-        cb = c.b + dba * l0 + dbb * l1; ca = c.a + daa * l0 + dab * l1;
+        cr = a.r * l0 + b.r * l1 + c.r * l2; cg = a.g * l0 + b.g * l1 + c.g * l2;
+        cb = a.b * l0 + b.b * l1 + c.b * l2; ca = a.a * l0 + b.a * l1 + c.a * l2;
       }
       // With no texture bound the fragment is the vertex colour. Writing black
       // here turns every untextured quad (a tile backing, a fade) into a box.
