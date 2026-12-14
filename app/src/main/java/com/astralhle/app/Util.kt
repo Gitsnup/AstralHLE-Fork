@@ -21,10 +21,28 @@ enum class Backend { AUTO, OPENGL, VULKAN }
 /**
  * The folder a game keeps its saves in. It sits in Android/data/<package>/files/sandbox,
  * so the files stay on the phone and one game never sees another game's data.
+ *
+ * As in touchHLE, the folder is named after the app's CFBundleIdentifier, not the
+ * library entry, so adding the same IPA again uses the same saves. Older builds
+ * used the library id; the old folder is moved on first use so nothing is lost.
  */
+private val sandboxUnsafe = Regex("[^A-Za-z0-9._-]")
+
 fun sandboxOf(c: Context, g: Game?): String {
     val root = File(c.getExternalFilesDir(null) ?: c.filesDir, "sandbox")
-    val dir = File(root, (g?.id ?: "game").replace(Regex("[^A-Za-z0-9._-]"), "_"))
+    val clean = { s: String -> s.replace(sandboxUnsafe, "_") }
+    val legacy = clean(g?.id ?: "game")
+    val named = clean(g?.let { Library.bundleId(c, it) }.orEmpty())
+    // A crafted Info.plist must not name the folder ".." or another path.
+    val key = if (named.isEmpty() || named.none { it.isLetterOrDigit() }) legacy else named
+    val dir = File(root, key)
+    val old = File(root, legacy)
+    // Older builds named the folder after the library id. Move those saves once.
+    // An empty folder from a later build does not win over the old saves.
+    if (key != legacy && old.isDirectory && (!dir.exists() || dir.listFiles().isNullOrEmpty())) {
+        if (dir.exists()) dir.delete()
+        old.renameTo(dir)
+    }
     dir.mkdirs()
     return dir.path
 }

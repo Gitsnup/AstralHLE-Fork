@@ -10,7 +10,7 @@ import java.util.Collections
 import java.util.UUID
 import java.util.zip.ZipFile
 
-data class Game(val id: String, val name: String, val hasIcon: Boolean)
+data class Game(val id: String, val name: String, val hasIcon: Boolean, val bundleId: String = "")
 
 /** Stores imported IPA files and the info shown on the home screen. */
 object Library {
@@ -22,13 +22,13 @@ object Library {
         val arr = JSONArray(Prefs.gamesJson(c))
         return (0 until arr.length()).map {
             val o = arr.getJSONObject(it)
-            Game(o.getString("id"), o.getString("name"), o.optBoolean("icon", false))
+            Game(o.getString("id"), o.getString("name"), o.optBoolean("icon", false), o.optString("bundle", ""))
         }
     }
 
     private fun save(c: Context, l: List<Game>) {
         val arr = JSONArray()
-        l.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("icon", it.hasIcon)) }
+        l.forEach { arr.put(JSONObject().put("id", it.id).put("name", it.name).put("icon", it.hasIcon).put("bundle", it.bundleId)) }
         Prefs.setStr(c, "games", arr.toString())
     }
 
@@ -116,6 +116,32 @@ object Library {
 
     fun find(c: Context, id: String?): Game? = if (id == null) null else list(c).firstOrNull { it.id == id }
 
+    private val bundleIdCache = HashMap<String, String>()
+
+    /**
+     * The app's own identifier (CFBundleIdentifier). The save folder is named after
+     * it, as in touchHLE, so the same app finds its saves again when its IPA is
+     * added a second time. Games imported before this field existed do not have it
+     * in the library JSON, so read it from the IPA once and store it.
+     */
+    @Synchronized
+    fun bundleId(c: Context, g: Game): String {
+        if (g.bundleId.isNotBlank()) return g.bundleId
+        bundleIdCache[g.id]?.let { return it }
+        val id = try {
+            ZipFile(ipaFile(c, g)).use { zip ->
+                val e = Collections.list(zip.entries()).firstOrNull { infoRegex.matches(it.name) }
+                if (e == null) "" else (Plist.parse(zip.getInputStream(e).readBytes())["CFBundleIdentifier"] as? String).orEmpty()
+            }
+        } catch (e: Exception) { "" }
+        val clean = id.trim()
+        if (clean.isNotEmpty()) {
+            bundleIdCache[g.id] = clean
+            save(c, list(c).map { if (it.id == g.id) it.copy(bundleId = clean) else it })
+        }
+        return clean
+    }
+
     /** Copies the IPA into app storage and reads its name and icon. Run off the UI thread. */
     fun import(c: Context, uri: Uri, fallbackName: String): Game {
         val id = UUID.randomUUID().toString()
@@ -150,7 +176,8 @@ object Library {
                         hasIcon = true
                     }
                 }
-                val game = Game(id, name, hasIcon)
+                val bundleId = (info["CFBundleIdentifier"] as? String)?.trim().orEmpty()
+                val game = Game(id, name, hasIcon, bundleId)
                 save(c, list(c) + game)
                 game
             }

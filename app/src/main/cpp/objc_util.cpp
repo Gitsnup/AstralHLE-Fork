@@ -6,8 +6,10 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <dirent.h>
 #include <fstream>
 #include <sys/stat.h>
+#include <unistd.h>
 #include <string>
 #include <vector>
 
@@ -106,11 +108,35 @@ std::string host_path(Core& c, const std::string& gpath, bool write) {
   return in_sandbox();
 }
 
+// Removes a folder and everything under it. Only the app's own tmp folder is
+// passed here, so a symlink is never followed (lstat).
+static void remove_tree(const std::string& path) {
+  struct stat root_st;
+  if (lstat(path.c_str(), &root_st) != 0) return;
+  if (!S_ISDIR(root_st.st_mode)) { unlink(path.c_str()); return; }   // remove a symlink, do not follow it
+  DIR* d = opendir(path.c_str());
+  if (!d) return;
+  while (dirent* e = readdir(d)) {
+    std::string name = e->d_name;
+    if (name == "." || name == "..") continue;
+    std::string child = path + "/" + name;
+    struct stat st;
+    if (lstat(child.c_str(), &st) == 0 && S_ISDIR(st.st_mode)) remove_tree(child);
+    else unlink(child.c_str());
+  }
+  closedir(d);
+  rmdir(path.c_str());
+}
+
 // Creates the game's sandbox folders. The caller sets sandbox_dir to a host
 // folder it owns, for example Android/data/<package>/files/sandbox/<game>.
+// The layout is the one touchHLE gives an app: Documents, Library (Caches and
+// Preferences) and tmp under its home, with Documents/userdata for older games,
+// and tmp is empty at every start.
 bool prepare_sandbox(Core& c) {
   if (c.sandbox_dir.empty()) return false;
-  const char* sub[] = {"", "/Documents", "/Library", "/Library/Caches", "/Library/Preferences", "/tmp"};
+  remove_tree(c.sandbox_dir + "/tmp");
+  const char* sub[] = {"", "/Documents", "/Documents/userdata", "/Library", "/Library/Caches", "/Library/Preferences", "/tmp"};
   for (const char* d : sub) mkdir((c.sandbox_dir + d).c_str(), 0777);
   if (getenv("ASTRAL_TRACE")) { c.out("[fs] sandbox '"); c.out(c.sandbox_dir); c.out("'\n"); }
   return true;

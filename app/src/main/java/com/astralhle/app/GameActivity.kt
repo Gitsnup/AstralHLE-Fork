@@ -118,13 +118,14 @@ class GameActivity : Activity() {
         stage.animate().alpha(1f).scaleX(1f).scaleY(1f).setDuration(320).setInterpolator(smooth).start()
         stage.postDelayed({ if (!closing) { stage.alpha = 1f; stage.scaleX = 1f; stage.scaleY = 1f } }, 700)
 
-        // The core writes this file while it runs and removes it on a clean end,
-        // so a file here means the last run died without a report.
-        val lastCrash: String? = try {
-            val f = if (game != null) File(sandboxOf(this, game), "crash.txt") else null
-            if (f != null && f.exists()) f.readText().take(4000) else null
-        } catch (e: Exception) { null }
         Thread {
+            // The core writes this file while it runs and removes it on a clean end,
+            // so a file here means the last run died without a report. Read it here,
+            // off the UI thread, and after the sandbox folder is settled.
+            val lastCrash: String? = try {
+                val f = if (game != null) File(sandboxOf(this, game), "crash.txt") else null
+                if (f != null && f.exists()) f.readText().take(4000) else null
+            } catch (e: Exception) { null }
             var text: String
             var exe: File? = null
             try {
