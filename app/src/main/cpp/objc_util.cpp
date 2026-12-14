@@ -14,11 +14,11 @@
 #include <vector>
 
 #define STB_IMAGE_IMPLEMENTATION
-// PNG only, and from memory only: this file decodes an image the guest asks
-// for and never reads a file itself. STBI_NO_PNG used to sit here too, which
-// left stbi_load_from_memory unable to decode any PNG at all, so every
-// +[UIImage imageWithContentsOfFile:] of a PNG answered nil.
-#define STBI_ONLY_PNG
+// From memory only: this file decodes an image the guest asks for and never
+// reads a file itself. Every format stb knows is on: Cut the Rope 1.6 ships its
+// menu background as a JPEG, and a PNG-only build gave nil for it, which left
+// its loading screen stuck. STBI_NO_PNG must not come back either: it once left
+// stbi_load_from_memory unable to decode any PNG at all.
 #define STBI_NO_STDIO
 #include "stb_image.h"
 
@@ -238,7 +238,7 @@ uint32_t image_from_file(Core& c, const std::string& gpath) {
   if (getenv("ASTRAL_XMLDBG")) fprintf(stderr, "XML image gpath='%s' host='%s'\n", gpath.c_str(), hp.c_str());
   if (getenv("ASTRAL_PNGDBG")) { c.out("[png] hp='"); c.out(hp); c.out("'\n"); }
   if (hp.empty()) hp = gpath;
-  if (!read_host_file(c, hp, bytes)) { if (getenv("ASTRAL_PNGDBG")) { c.out("[png] read failed hp='"); c.out(hp); c.out("'\n"); } return 0; }
+  if (!read_host_file(c, hp, bytes)) { if (getenv("ASTRAL_PNGDBG")) { c.out("[png] read failed hp='"); c.out(hp); c.out("'\n"); fprintf(stderr, "[png] MISSING '%s'\n", hp.c_str()); } return 0; }
   if (getenv("ASTRAL_PNGDBG")) c.out("[png] bytes=" + std::to_string(bytes.size()) + "\n");
   uint32_t w = 0, h = 0;
   std::vector<uint8_t> px;
@@ -248,7 +248,7 @@ uint32_t image_from_file(Core& c, const std::string& gpath) {
     int cw = 0, ch = 0, comp = 0;
     unsigned char* p = stbi_load_from_memory(bytes.data(), (int)bytes.size(), &cw, &ch, &comp, 4);
     if (getenv("ASTRAL_PNGDBG")) c.out("[png] stb=" + std::to_string((int)(p != nullptr)) + " " + std::to_string(cw) + "x" + std::to_string(ch) + "\n");
-    if (!p) return 0;
+    if (!p) { if (getenv("ASTRAL_PNGDBG")) fprintf(stderr, "[png] DECODE FAIL '%s' %zu bytes: %s\n", hp.c_str(), bytes.size(), stbi_failure_reason()); return 0; }
     w = (uint32_t)cw; h = (uint32_t)ch;
     px.assign(p, p + (size_t)w * h * 4);
     stbi_image_free(p);
@@ -265,6 +265,7 @@ uint32_t image_from_file(Core& c, const std::string& gpath) {
       }
     }
   }
+  if (getenv("ASTRAL_PNGDBG")) fprintf(stderr, "[png] OK '%s' %ux%u\n", hp.c_str(), w, h);
   uint32_t obj = c.objc_new_object("UIImage", 16);
   uint32_t buf = c.guest_alloc(w * h * 4);
   c.mem.write_bytes(buf, px.data(), (size_t)w * h * 4);
