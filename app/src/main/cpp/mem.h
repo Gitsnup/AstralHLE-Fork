@@ -15,7 +15,7 @@ extern std::string* g_watch_log;
 // It tells you which code overwrites a stack slot or an object field.
 extern uint32_t g_ww_addr;
 extern uint32_t g_ww_val;   // ASTRAL_WVAL=value: report each write of that word
-int g_ww_on();
+extern bool g_ww_active;   // ASTRAL_WWATCH or ASTRAL_WVAL is set
 extern const uint32_t* g_ww_pc;
 void ww_hit(uint32_t a, uint32_t v, unsigned n);
 
@@ -49,14 +49,14 @@ class Memory {
     if ((a & 0xfff) <= 0xffc) { uint8_t* p = pg(a, false); if (!p) return 0; uint32_t v; memcpy(&v, p + (a & 0xfff), 4); return v; }
     return read8(a) | (read8(a + 1) << 8) | (read8(a + 2) << 16) | ((uint32_t)read8(a + 3) << 24);
   }
-  void write8(uint32_t a, uint8_t v) { if (g_ww_on()) ww_hit(a, v, 1); uint8_t* p = pg(a, true); if (p) p[a & 0xfff] = v; }
+  void write8(uint32_t a, uint8_t v) { if (g_ww_active) ww_hit(a, v, 1); uint8_t* p = pg(a, true); if (p) p[a & 0xfff] = v; }
   void write16(uint32_t a, uint16_t v) {
-    if (g_ww_on()) ww_hit(a, v, 2);
+    if (g_ww_active) ww_hit(a, v, 2);
     if ((a & 0xfff) <= 0xffe) { uint8_t* p = pg(a, true); if (p) memcpy(p + (a & 0xfff), &v, 2); return; }
     write8(a, v & 0xff); write8(a + 1, v >> 8);
   }
   void write32(uint32_t a, uint32_t v) {
-    if (g_ww_on()) ww_hit(a, v, 4);
+    if (g_ww_active) ww_hit(a, v, 4);
     if ((a & 0xfff) <= 0xffc) {
       uint8_t* p = pg(a, true);
       if (p) {
@@ -71,7 +71,7 @@ class Memory {
   // Bulk helpers used by the loader and the HLE layer (create pages as needed).
   void write_bytes(uint32_t a, const void* data, size_t n) {
     if (g_ww_addr && g_ww_addr >= a && (uint64_t)g_ww_addr < (uint64_t)a + n) ww_hit(a, 0, (unsigned)n);
-    else if (g_ww_on()) for (size_t i = 0; i + 4 <= n; i++) ww_hit(a + (uint32_t)i, ((const uint32_t*)((const uint8_t*)data + i))[0], 4);
+    else if (g_ww_active) for (size_t i = 0; i + 4 <= n; i++) ww_hit(a + (uint32_t)i, ((const uint32_t*)((const uint8_t*)data + i))[0], 4);
     const uint8_t* s = (const uint8_t*)data;
     while (n) {
       uint32_t off = a & 0xfff; size_t chunk = std::min<size_t>(n, 4096 - off);
@@ -101,16 +101,32 @@ class Memory {
     return p;
   }
   bool in_auto(uint32_t a) const { for (auto& r : auto_) if (a >= r.lo && a < r.hi) return true; return false; }
+  // One-entry cache for the page last touched, then a small direct-mapped
+  // table behind it. Guest code alternates between its stack, its objects and
+  // its code page, which one entry cannot hold: every switch paid a walk of
+  // the page array.
+  static constexpr unsigned kTlb = 128;
+  uint32_t tlb_tag_[kTlb] = {};
+  uint8_t* tlb_ptr_[kTlb] = {};
   uint32_t cache_idx_ = 0xFFFFFFFFu;
   uint8_t* cache_ptr_ = nullptr;
   uint8_t* pg(uint32_t a, bool write) {
     const uint32_t idx = a >> 12;
     if (idx == cache_idx_) return cache_ptr_;
-    uint8_t* p = l1_[idx];
-    if (p) { cache_idx_ = idx; cache_ptr_ = p; return p; }
-    if (in_auto(a)) { p = make(idx); cache_idx_ = idx; cache_ptr_ = p; return p; }
-    if (!fault) { fault = true; fault_addr = a; fault_write = write; }
-    return nullptr;
+    const unsigned slot = idx & (kTlb - 1);
+    uint8_t* p = tlb_ptr_[slot];
+    if (p && tlb_tag_[slot] == idx) { cache_idx_ = idx; cache_ptr_ = p; return p; }
+    p = l1_[idx];
+    if (!p) {
+      if (!in_auto(a)) {
+        if (!fault) { fault = true; fault_addr = a; fault_write = write; }
+        return nullptr;
+      }
+      p = make(idx);
+    }
+    tlb_tag_[slot] = idx; tlb_ptr_[slot] = p;
+    cache_idx_ = idx; cache_ptr_ = p;
+    return p;
   }
 };
 

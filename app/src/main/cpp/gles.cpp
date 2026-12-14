@@ -5,6 +5,7 @@
 #define STB_IMAGE_WRITE_IMPLEMENTATION
 #define STBI_ONLY_PNG
 #include "stb_image_write.h"
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -210,10 +211,18 @@ static inline int wrap_texel(int v, int max, bool rep) {
   int m = v % max;
   return m < 0 ? m + max : m;
 }
+// floor() without a library call: on ARMv7 a call to floorf costs more than
+// the whole sample it prepares.
+static inline int ifloor(float f) {
+  if (f < -1.0e9f) f = -1.0e9f;
+  else if (f > 1.0e9f) f = 1.0e9f;
+  int i = (int)f;
+  return f < (float)i ? i - 1 : i;
+}
 static inline uint32_t sample_fast(const GlTexture& t, float u, float v, bool linear, bool rs, bool rt) {
   const int tw = (int)t.w, th = (int)t.h;
   float fx = u * tw - 0.5f, fy = v * th - 0.5f;
-  int x0 = (int)floorf(fx), y0 = (int)floorf(fy);
+  int x0 = ifloor(fx), y0 = ifloor(fy);
   if (!linear) return t.px[(size_t)wrap_texel(y0, th, rt) * tw + wrap_texel(x0, tw, rs)];
   // 8-bit weights per axis; the 4 texels are mixed without any division.
   int tx = (int)((fx - x0) * 255.0f), ty = (int)((fy - y0) * 255.0f);
@@ -236,7 +245,7 @@ static inline uint32_t sample_fast(const GlTexture& t, float u, float v, bool li
   return out;
 }
 
-static void fill_tri(GlCtx& g, Vtx a, Vtx b, Vtx c, const GlTexture* tex) {
+static void fill_tri(GlCtx& g, const Vtx& a, const Vtx& b, const Vtx& c, const GlTexture* tex) {
   if (a.w == 0 || b.w == 0 || c.w == 0) return;
   float minx = fminf(a.x, fminf(b.x, c.x)), maxx = fmaxf(a.x, fmaxf(b.x, c.x));
   float miny = fminf(a.y, fminf(b.y, c.y)), maxy = fmaxf(a.y, fmaxf(b.y, c.y));
@@ -270,20 +279,28 @@ static void fill_tri(GlCtx& g, Vtx a, Vtx b, Vtx c, const GlTexture* tex) {
   const bool rs = g.tex_wrap_s == 0x2901, rt = g.tex_wrap_t == 0x2901;
   const bool replace = g.tex_env_mode == 0x2100;
   const bool std_blend = g.blend && g.blend_src == 0x302 && g.blend_dst == 0x303;
+  // GL_ONE / GL_ONE_MINUS_SRC_ALPHA: the mode a premultiplied texture uses.
+  const bool pm_blend = g.blend && g.blend_src == 1 && g.blend_dst == 0x303;
+  // u, v and the vertex colour are affine in x and y, so each one costs one
+  // add per pixel instead of the three-way blend the loop did before.
+  const float ua = a.u - c.u, ub = b.u - c.u, va = a.v - c.v, vb = b.v - c.v;
+  const float dudx = ua * l0x + ub * l1x, dvdx = va * l0x + vb * l1x;
+  const float dra = a.r - c.r, dga = a.g - c.g, dba = a.b - c.b, daa = a.a - c.a;
+  const float drb = b.r - c.r, dgb = b.g - c.g, dbb = b.b - c.b, dab = b.a - c.a;
   const GlTexture* t = tex;
   for (int y = y0; y <= y1; y++) {
-    float l0 = l0x * (x0 + 0.5f - c.x) + l0y * (y + 0.5f - c.y);
-    float l1 = l1x * (x0 + 0.5f - c.x) + l1y * (y + 0.5f - c.y);
+    const float dxc = x0 + 0.5f - c.x, dyc = y + 0.5f - c.y;
+    float l0 = l0x * dxc + l0y * dyc;
+    float l1 = l1x * dxc + l1y * dyc;
+    float u = c.u + ua * l0 + ub * l1, v = c.v + va * l0 + vb * l1;
     uint32_t* row = g.fb.data() + (size_t)y * g.fb_w;
-    for (int x = x0; x <= x1; x++, l0 += l0x, l1 += l1x) {
-      float l2 = 1 - l0 - l1;
-      if (l0 < -0.001f || l1 < -0.001f || l2 < -0.001f) continue;
-      float u = a.u * l0 + b.u * l1 + c.u * l2, v = a.v * l0 + b.v * l1 + c.v * l2;
+    for (int x = x0; x <= x1; x++, l0 += l0x, l1 += l1x, u += dudx, v += dvdx) {
+      if (l0 < -0.001f || l1 < -0.001f || l0 + l1 > 1.001f) continue;
       float cr, cg, cb, ca;
       if (uniform) { cr = fr; cg = fg; cb = fb; ca = fa; }
       else {
-        cr = a.r * l0 + b.r * l1 + c.r * l2; cg = a.g * l0 + b.g * l1 + c.g * l2;
-        cb = a.b * l0 + b.b * l1 + c.b * l2; ca = a.a * l0 + b.a * l1 + c.a * l2;
+        cr = c.r + dra * l0 + drb * l1; cg = c.g + dga * l0 + dgb * l1;
+        cb = c.b + dba * l0 + dbb * l1; ca = c.a + daa * l0 + dab * l1;
       }
       // With no texture bound the fragment is the vertex colour. Writing black
       // here turns every untextured quad (a tile backing, a fade) into a box.
@@ -305,7 +322,7 @@ static void fill_tri(GlCtx& g, Vtx a, Vtx b, Vtx c, const GlTexture* tex) {
       col |= ((uint32_t)(ca * 255 + 0.5f) << 24);
       uint32_t& dst = row[x];
       if (!g.blend) { dst = col; continue; }
-      if (std_blend) {
+      if (std_blend) {   // GL_SRC_ALPHA / GL_ONE_MINUS_SRC_ALPHA
         uint32_t sa = col >> 24;
         if (!sa) continue;
         if (sa == 255) { dst = col; continue; }
@@ -314,6 +331,23 @@ static void fill_tri(GlCtx& g, Vtx a, Vtx b, Vtx c, const GlTexture* tex) {
         uint32_t gg = div255(((col >> 8) & 255) * sa + ((dst >> 8) & 255) * iv);
         uint32_t bb = div255((col & 255) * sa + (dst & 255) * iv);
         uint32_t aa = div255(sa * sa + (dst >> 24) * iv);
+        dst = (aa << 24) | (r << 16) | (gg << 8) | bb;
+        continue;
+      }
+      if (pm_blend) {    // GL_ONE / GL_ONE_MINUS_SRC_ALPHA: a premultiplied texture
+        uint32_t sa = col >> 24;
+        if (!sa) continue;
+        if (sa == 255) { dst = col; continue; }
+        uint32_t iv = 255 - sa;
+        uint32_t r = (((col >> 16) & 255) * 255u + ((dst >> 16) & 255) * iv) / 255;
+        uint32_t gg = (((col >> 8) & 255) * 255u + ((dst >> 8) & 255) * iv) / 255;
+        uint32_t bb = ((col & 255) * 255u + (dst & 255) * iv) / 255;
+        uint32_t aa = (sa * 255u + (dst >> 24) * iv) / 255;
+        // GL clamps a colour channel at 255. GL_ONE can add past it, and an
+        // unclamped value would carry into the next channel of the pixel.
+        if (r > 255) r = 255;
+        if (gg > 255) gg = 255;
+        if (bb > 255) bb = 255;
         dst = (aa << 24) | (r << 16) | (gg << 8) | bb;
         continue;
       }
@@ -647,7 +681,7 @@ void install_gl_hle(Core& c) {
     if (c.arg(0) & 0x4000) {
       uint32_t col = ((uint32_t)(g.clear_color[3] * 255) << 24) | ((uint32_t)(g.clear_color[2] * 255) << 16) |
                      ((uint32_t)(g.clear_color[1] * 255) << 8) | (uint32_t)(g.clear_color[0] * 255);
-      for (uint32_t i = 0; i < g.fb_w * g.fb_h; i++) g.fb[i] = col;
+      std::fill_n(g.fb.begin(), (size_t)g.fb_w * g.fb_h, col);
       if (gl_dbg()) fprintf(stderr, "GL clear col=%08x fb=%ux%u draws=%llu\n", col, g.fb_w, g.fb_h, (unsigned long long)c.gl_draws);
     }
     c.ret(0);

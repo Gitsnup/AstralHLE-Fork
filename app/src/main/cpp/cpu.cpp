@@ -60,6 +60,7 @@ Stop Cpu::run(uint64_t max) {
     ww_init = true;
     if (const char* w = getenv("ASTRAL_WWATCH")) g_ww_addr = (uint32_t)strtoul(w, nullptr, 16);
     if (const char* w = getenv("ASTRAL_WVAL")) g_ww_val = (uint32_t)strtoul(w, nullptr, 16);
+    g_ww_active = g_ww_addr || g_ww_val;   // the write path tests one flag, not two globals
   }
   g_ww_pc = &r[15];
   // A fault stops the run that caused it. Clear the flag here so the next run
@@ -71,6 +72,10 @@ Stop Cpu::run(uint64_t max) {
   // loop costs more than the emulation itself.
   static const char* const pc_trace = getenv("ASTRAL_PCTRACE");
   static long tn = 0;
+  // Both checks cost a load and a branch on every instruction; they only pay
+  // for themselves when the user asked for the trace.
+  const bool trace_pc = pc_trace != nullptr;
+  const bool any_bps = !bps.empty();
   while (icount < end) {
     uint32_t pc = r[15];
     if (pc >= TRAP_BASE && pc < TRAP_END) {
@@ -78,17 +83,14 @@ Stop Cpu::run(uint64_t max) {
       trap_index = (pc - TRAP_BASE) >> 2;
       return Stop::Trap;
     }
-    {
-      const char* t = pc_trace;
-      if (t && tn < 6000) {
-        uint32_t lo = 0, hi = 0xFFFFFFFFu;
-        if (sscanf(t, "%x,%x", &lo, &hi) == 2 && pc >= lo && pc <= hi) {
-          fprintf(stderr, "PCT %08x r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x ic=%llu\n", pc, r[0], r[1], r[2], r[3], r[14], (unsigned long long)icount);
-          tn++;
-        }
+    if (trace_pc && tn < 6000) {
+      uint32_t lo = 0, hi = 0xFFFFFFFFu;
+      if (sscanf(pc_trace, "%x,%x", &lo, &hi) == 2 && pc >= lo && pc <= hi) {
+        fprintf(stderr, "PCT %08x r0=%08x r1=%08x r2=%08x r3=%08x lr=%08x ic=%llu\n", pc, r[0], r[1], r[2], r[3], r[14], (unsigned long long)icount);
+        tn++;
       }
     }
-    if (!bps.empty() && bp_hits < 400) {
+    if (any_bps && bp_hits < 400) {
       for (uint32_t b : bps)
         if (pc == b) {
           fprintf(stderr, "BP %08x lr=%08x r0=%08x r1=%08x r2=%08x r3=%08x r4=%08x sp=%08x ic=%llu\n",
@@ -99,8 +101,7 @@ Stop Cpu::run(uint64_t max) {
     }
     // Keep the places where control did not fall through: a fault can then be
     // read back as the way the run got there.
-    if (ringpos && pc != prev_pc + (prev_thumb ? 2u : 4u)) ring[ringpos++ & 255] = pc | (thumb ? 1u : 0u);
-    if (!ringpos) ring[ringpos++ & 255] = pc | (thumb ? 1u : 0u);
+    if (!ringpos || pc != prev_pc + (prev_thumb ? 2u : 4u)) ring[ringpos++ & 255] = pc | (thumb ? 1u : 0u);
     prev_pc = pc; prev_thumb = thumb;
     Stop st = thumb ? step_thumb() : step_arm();
     icount++;

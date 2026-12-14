@@ -16,7 +16,7 @@ std::string* g_watch_log = nullptr;
 uint32_t g_ww_addr = 0;
 uint32_t g_ww_val = 0;
 const uint32_t* g_ww_pc = nullptr;
-int g_ww_on() { return g_ww_addr || g_ww_val; }
+bool g_ww_active = false;
 
 // Print the pc of each write that touches the watched address (or that stores
 // the watched word), once per pc.
