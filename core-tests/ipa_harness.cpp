@@ -322,6 +322,8 @@ int main(int argc, char** argv) {
     printf("Session: %u frame(s), GL draws %llu, UI frames %llu, instructions %llu\n", core.frames_run,
            (unsigned long long)core.gl_draws, (unsigned long long)core.ui_frames, (unsigned long long)core.cpu.icount);
     printf("Stop: %s\n", core.stop_reason.empty() ? "(running)" : core.stop_reason.c_str());
+    // A session that stops early shows the same report the app shows.
+    if (!core.stop_reason.empty()) printf("\n--- core report ---\n%s\n", core.session_report().c_str());
     if (capture_audio) {
       uint32_t peak = 0;
       uint64_t non_zero = 0;

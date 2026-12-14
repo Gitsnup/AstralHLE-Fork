@@ -91,6 +91,9 @@ class Core {
   std::string throw_type, throw_from;
   std::string eh_reason;   // why the last setjmp frame was rejected (report)
   bool eh_from_image = false;   // read the exception table from the file image
+  // Image reads made during the last throw. A report from a phone shows them,
+  // so a table the file cannot answer is not mistaken for a missing handler.
+  uint32_t eh_img_ok = 0, eh_img_miss = 0;
   // Bytes of a read-only section, from the file the image was loaded from. The
   // exception tables are link-time data: if guest memory lost them, they are
   // still known from the file.
@@ -376,6 +379,10 @@ void crash_trail_beat(uint64_t frame, const std::string& tail);
 void crash_trail_clear();
 bool load_nib(Core& c, const std::string& path, uint32_t owner, uint32_t* out_view,
               const std::string& owner_class = std::string(), uint32_t* out_window = nullptr);
+
+// Names the exception-walk code that is linked into this core, so a report from
+// a phone shows which build wrote it.
+const char* eh_code_tag();
 
 void install_hle(Core& c);
 void install_objc_hle(Core& c);

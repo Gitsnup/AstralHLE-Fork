@@ -703,6 +703,7 @@ uint32_t Core::objc_call(uint32_t self_or_class, const std::string& sel, std::in
   cpu.thumb = false;
   cpu.r[15] = 0;
 
+  const uint32_t msg_a2 = cpu.r[2], msg_a3 = cpu.r[3];
   int r = objc_send(self_or_class, cpu.r[1]);
   uint32_t result = 0;
   uint64_t ic = cpu.icount;
@@ -713,6 +714,10 @@ uint32_t Core::objc_call(uint32_t self_or_class, const std::string& sel, std::in
     // Propagate an unexpected stop (unhandled message, fault, ...) to the outer
     // dispatch so the report shows the real cause instead of continuing blindly.
     if (s != Stop::Returned && !exited) {
+      // ASTRAL_MSGFAULT names the message whose method stopped: the receiver and
+      // the first two arguments say which object the game handed it.
+      if (getenv("ASTRAL_MSGFAULT"))
+        fprintf(stderr, "MSGFAULT %s self=%08x a2=%08x a3=%08x pc=%08x\n", sel.c_str(), self_or_class, msg_a2, msg_a3, cpu.r[15]);
       if (stop_reason.empty()) stop_reason = objc_stop_text(*this, s);
       stop_after_hle = true;
     }

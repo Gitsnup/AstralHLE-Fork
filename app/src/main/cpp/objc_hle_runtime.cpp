@@ -32,6 +32,10 @@ namespace astral {
 // The last exception the guest threw. A run that ends in std::terminate is
 // then reported with the type and the place, not as a write to address 0.
 
+// The name of the exception code in this file, printed in every report. A
+// report without this word runs older code, whatever its build date says.
+const char* eh_code_tag() { return "eh-image2"; }
+
 // The exception table and the type table are link-time data and never change
 // at run time, so the file image is the copy to trust: a game that writes over
 // its __DATA (or a page that did not arrive) must not change which handler a
@@ -366,6 +370,7 @@ void install_objc_hle_runtime(Fwd& F) {
   F["___cxa_allocate_exception"] = [](Core& c) { c.ret(c.guest_alloc(c.arg(0) ? c.arg(0) : 1)); };
   F["___cxa_free_exception"] = [](Core& c) { c.guest_free(c.arg(0)); };
   F["___cxa_throw"] = [](Core& c) {
+    c.eh_img_ok = c.eh_img_miss = 0;
     uint32_t exc = c.arg(0), type = c.arg(1);
     c.throw_type.clear();
     if (type) c.throw_type = c.mem.cstring(c.mem.read32(type + 4), 128);
@@ -420,9 +425,9 @@ void install_objc_hle_runtime(Fwd& F) {
     // No frame of this context catches it. Write the walk into the report: on a
     // phone there is no other way to see why the search failed.
     {
-      char b[160];
-      snprintf(b, sizeof b, "\n[cxa] no handler for '%s' thrown from %s, context %u:",
-               c.throw_type.c_str(), c.throw_from.c_str(), c.eh_thread_key);
+      char b[260];
+      snprintf(b, sizeof b, "\n[cxa] no handler for '%s' thrown from %s, context %u (image %u ok, %u miss; %s):",
+               c.throw_type.c_str(), c.throw_from.c_str(), c.eh_thread_key, c.eh_img_ok, c.eh_img_miss, eh_code_tag());
       c.log += b;
       c.log += walked.empty() ? " chain is empty" : walked;
     }

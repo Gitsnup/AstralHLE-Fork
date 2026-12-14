@@ -294,7 +294,7 @@ bool Core::load_file(const std::string& path) {
   }
   // Name every segment and its size: a segment the loader could not copy
   // leaves zeros that a game only shows much later (an exception table, say).
-  log += "Image: " + image + " (file " + std::to_string(f.size()) + " bytes)\n";
+  log += "Image: " + image + " (file " + std::to_string(f.size()) + " bytes, " + std::to_string(info.secs.size()) + " sections)\n";
   mem.map(0xFFFF4000u, 0x1000);   // commpage
   file_bytes_ = f;
   // ASTRAL_NOEHTAB zeroes the exception tables in memory. It reproduces a run
@@ -348,10 +348,23 @@ bool Core::image_read(uint32_t va, uint32_t n, void* out) {
     if (s.type() == 1 || !s.size) continue;      // zero-fill sections have no bytes
     if (va < s.addr || (uint64_t)va + n > (uint64_t)s.addr + s.size) continue;
     size_t off = (size_t)info.slice_off + s.offset + (va - s.addr);
-    if (off + n > file_bytes_.size()) return false;
+    if (off + n > file_bytes_.size()) { eh_img_miss++; return false; }
     memcpy(out, file_bytes_.data() + off, n);
+    eh_img_ok++;
     return true;
   }
+  // The segment table answers when the section table does not: every address
+  // inside a segment's file size has the same bytes in the file.
+  for (auto& s : info.segs) {
+    if (s.name == "__PAGEZERO" || !s.filesize) continue;
+    if (va < s.vmaddr || (uint64_t)va + n > (uint64_t)s.vmaddr + s.filesize) continue;
+    size_t off = (size_t)info.slice_off + s.fileoff + (va - s.vmaddr);
+    if (off + n > file_bytes_.size()) continue;
+    memcpy(out, file_bytes_.data() + off, n);
+    eh_img_ok++;
+    return true;
+  }
+  eh_img_miss++;
   return false;
 }
 
