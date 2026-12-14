@@ -563,7 +563,10 @@ void install_gl_hle(Core& c) {
                    x * z * ic + y * sn, y * z * ic - x * sn, z * z * ic + cs, 0,
                    0, 0, 0, 1};
     float* m = cur_mat(g);
-    mat_mul(g.mvp, r, m);
+    // GL post-multiplies: the rotation acts on the incoming vertices first.
+    // Multiplying on the left turns it into a rotation about the world origin,
+    // which moves any element that rotates around its own pivot.
+    mat_mul(g.mvp, m, r);
     memcpy(m, g.mvp, 64);
     g.mvp_dirty = true; c.ret(0);
   };
