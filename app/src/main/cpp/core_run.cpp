@@ -139,6 +139,18 @@ Stop Core::pump(uint64_t limit) {
       for (uint32_t k = 0; k < 40; k++) fprintf(stderr, " %08x", mem.read32(cpu.r[13] + k * 4));
       fprintf(stderr, "\n");
     }
+    if (s == Stop::Fault && getenv("ASTRAL_FAULTDBG")) {
+      // Name the objects the faulting code held: the one that is nil names the
+      // resource or object the game expected and did not get.
+      std::string cl;
+      for (int k = 0; k < 8; k++) {
+        uint32_t o = cpu.r[k];
+        std::string n = o ? objc_class_name_at(mem.read32(o)) : std::string();
+        if (n.empty()) { auto it = objc_obj_class.find(o); if (it != objc_obj_class.end()) n = it->second; }
+        if (!n.empty()) cl += " r" + std::to_string(k) + "=" + n;
+      }
+      if (!cl.empty()) fprintf(stderr, "REGS%s\n", cl.c_str());
+    }
     if (s == Stop::Fault && getenv("ASTRAL_FAULTDBG"))
       fprintf(stderr, "FAULT pc=0x%08x addr=0x%08x %s lr=0x%08x sp=0x%08x r0=0x%08x r1=0x%08x r2=0x%08x r3=0x%08x r4=0x%08x r5=0x%08x r6=0x%08x r7=0x%08x last=%s caller=%s\n",
               cpu.r[15], mem.fault_addr, mem.fault_write ? "write" : "read", cpu.r[14], cpu.r[13],

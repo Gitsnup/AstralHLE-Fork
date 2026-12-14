@@ -579,7 +579,13 @@ int Core::objc_send(uint32_t self, uint32_t sel_ptr, uint32_t super_start) {
   // -class answers on an object and on a class: the class itself is its answer.
   if (sel == "class") { cpu.r[0] = is_class ? self : objc_class_addr(cls); return 1; }
   if (is_class && (sel == "alloc" || sel == "allocWithZone:" || sel == "new")) {
-    cpu.r[0] = objc_new_object(cls);
+    uint32_t obj = objc_new_object(cls);
+    // +new is [[self alloc] init]. A class that builds its parts inside -init
+    // stays an empty shell when init is skipped: Cut the Rope 1.6 makes its
+    // PollenDrawer with [PollenDrawer new] and draws through the drawer ivar
+    // that init creates, so its level 1 was black.
+    if (sel == "new" && obj) obj = objc_call(obj, "init", {});
+    cpu.r[0] = obj;
     return 1;
   }
   if (!is_class) {

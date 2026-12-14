@@ -187,8 +187,11 @@ bool decode_caf(const std::vector<uint8_t>& d, AudioClip& out) {
           out.pcm.push_back(to_s16(d.data() + start + off + ch * bytes_per, bits, is_float, big, true));
       return !out.pcm.empty();
     }
+    // No padding: the files put the next header right after the declared
+    // bytes. An odd chunk (the 63-byte 'info' that Cut the Rope 1.6 ships) made
+    // every header after it one byte off, so the 'data' chunk was never found
+    // and 1.6's sounds were silent.
     i = body + (size_t)size;
-    if (size & 1) i++;   // chunks are padded to an even offset
   }
   return false;
 }

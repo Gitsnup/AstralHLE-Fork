@@ -265,12 +265,17 @@ uint32_t image_from_file(Core& c, const std::string& gpath) {
       }
     }
   }
-  if (getenv("ASTRAL_PNGDBG")) fprintf(stderr, "[png] OK '%s' %ux%u\n", hp.c_str(), w, h);
-  uint32_t obj = c.objc_new_object("UIImage", 16);
+  if (getenv("ASTRAL_PNGDBG")) fprintf(stderr, "[png] f=%u OK '%s' %ux%u\n", c.frames_run, hp.c_str(), w, h);
+  uint32_t obj = c.objc_new_object("UIImage", 20);
   uint32_t buf = c.guest_alloc(w * h * 4);
   c.mem.write_bytes(buf, px.data(), (size_t)w * h * 4);
   c.mem.write32(obj + 4, w);
   c.mem.write32(obj + 8, (uint32_t)h);
+  // A JPEG has no alpha, and the engine reads the bytes of such an image as
+  // BGRA when it builds the texture. -[UIImage CGImage] swaps the channels for
+  // these images only; a PNG keeps the RGBA order.
+  bool jpeg = bytes.size() > 3 && bytes[0] == 0xFF && bytes[1] == 0xD8;
+  c.mem.write32(obj + 16, jpeg ? 0x4A504547u : 0);
   c.mem.write32(obj + 12, buf);
   return obj;
 }

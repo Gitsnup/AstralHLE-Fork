@@ -257,7 +257,8 @@ void install_objc_hle_audio(Fwd& F) {
     if (!path.empty()) {
       std::vector<uint8_t> bytes;
       auto clip = std::make_shared<AudioClip>();
-      if (read_bundle_file(c, path, bytes) && decode_audio(bytes, *clip)) {
+      bool read_ok = read_bundle_file(c, path, bytes);
+      if (read_ok && decode_audio(bytes, *clip)) {
         uint32_t h = c.guest_alloc(8);
         Core::AudioFileInfo af;
         af.clip = clip;
@@ -273,7 +274,10 @@ void install_objc_hle_audio(Fwd& F) {
         c.ret(0);
         return;
       }
-      if (getenv("ASTRAL_AUDDBG")) c.log += "\n[audio] cannot decode " + path;
+      if (getenv("ASTRAL_AUDDBG")) {
+        c.log += "\n[audio] cannot decode " + path;
+        fprintf(stderr, "[audio] cannot decode '%s' read=%d bytes=%zu\n", path.c_str(), (int)read_ok, bytes.size());
+      }
     }
     c.mem.write32(c.arg(3), 0);
     c.ret(-43);   // kAudioFileUnsupportedFileTypeError
