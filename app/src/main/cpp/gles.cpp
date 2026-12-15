@@ -505,7 +505,7 @@ static bool upload_texture(Core& c, GlCtx& g, uint32_t target, uint32_t w, uint3
         out = (a << 24) | (r << 16) | (gg << 8) | b;   // packed as ARGB
       } else if (type == 0x1401 && comps == 3) {
         uint32_t r = c.mem.read8(pixels + off), gg = c.mem.read8(pixels + off + 1), b = c.mem.read8(pixels + off + 2);
-        out = 0xFF000000u | (b << 16) | (gg << 8) | r;
+        out = 0xFF000000u | (r << 16) | (gg << 8) | b;
       } else if (type == 0x1401 && comps == 1) {
         uint32_t l = c.mem.read8(pixels + off);
         out = 0xFF000000u | (l << 16) | (l << 8) | l;
@@ -515,17 +515,17 @@ static bool upload_texture(Core& c, GlCtx& g, uint32_t target, uint32_t w, uint3
       } else if (type == 0x8363) {
         uint32_t s = c.mem.read16(pixels + off);
         uint32_t r = ((s >> 11) & 31) * 255 / 31, gg = ((s >> 5) & 63) * 255 / 63, b = (s & 31) * 255 / 31;
-        out = 0xFF000000u | (b << 16) | (gg << 8) | r;
+        out = 0xFF000000u | (r << 16) | (gg << 8) | b;
       } else if (type == 0x8033) {
         uint32_t s = c.mem.read16(pixels + off);
         uint32_t r = ((s >> 12) & 15) * 255 / 15, gg = ((s >> 8) & 15) * 255 / 15;
         uint32_t b = ((s >> 4) & 15) * 255 / 15, a = (s & 15) * 255 / 15;
-        out = (a << 24) | (b << 16) | (gg << 8) | r;
+        out = (a << 24) | (r << 16) | (gg << 8) | b;
       } else if (type == 0x8034) {
         uint32_t s = c.mem.read16(pixels + off);
         uint32_t r = ((s >> 11) & 31) * 255 / 31, gg = ((s >> 6) & 31) * 255 / 31;
         uint32_t b = ((s >> 1) & 31) * 255 / 31, a = (s & 1) ? 255 : 0;
-        out = (a << 24) | (b << 16) | (gg << 8) | r;
+        out = (a << 24) | (r << 16) | (gg << 8) | b;
       }
       t.px.push_back(out);
     }

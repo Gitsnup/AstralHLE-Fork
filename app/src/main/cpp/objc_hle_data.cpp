@@ -751,29 +751,7 @@ void install_objc_hle_data(Fwd& F) {
   };
   F["UIImage|imageWithContentsOfFile:"] = [](Core& c) { c.ret(image_from_file(c, nsstring_read(c, c.oarg(0)))); };
   F["UIImage|imageOrientation"] = [](Core& c) { c.ret(0); };
-  F["UIImage|CGImage"] = [](Core& c) {
-    // A CGImage hands out BGRA bytes (premultiplied first, little-endian), and
-    // the engine reads them that way when it builds a texture: the image here
-    // is RGBA, so give the CGImage a swapped copy. Without it Cut the Rope 1.6
-    // drew its orange menu cardboard blue.
-    uint32_t img = c.cpu.r[0];
-    uint32_t w = c.mem.read32(img + 4), h = c.mem.read32(img + 8), src = c.mem.read32(img + 12);
-    if (!w || !h || !src || w > 4096 || h > 4096) { c.ret(img); return; }
-    // Only the non-power-of-two copy path of the engine's texture builder reads
-    // the bytes as BGRA, and it is the path a JPEG background takes. A texture
-    // whose sides are powers of two goes to GL as it is and keeps the RGBA
-    // order, and so does a PNG. image_from_file marks the JPEGs at +16.
-    if (c.mem.read32(img + 16) != 0x4A504547u) { c.ret(img); return; }
-    if (!(w & (w - 1)) && !(h & (h - 1))) { c.ret(img); return; }
-    uint32_t cg = c.objc_new_object("CGImage", 16);
-    uint32_t buf = c.guest_alloc(w * h * 4);
-    for (uint32_t i = 0; i < w * h; i++) {
-      uint32_t v = c.mem.read32(src + i * 4);
-      c.mem.write32(buf + i * 4, (v & 0xFF00FF00u) | ((v & 0xFF) << 16) | ((v >> 16) & 0xFF));
-    }
-    c.mem.write32(cg + 4, w); c.mem.write32(cg + 8, h); c.mem.write32(cg + 12, buf);
-    c.ret(cg);
-  };
+  F["UIImage|CGImage"] = [](Core& c) { c.ret(c.cpu.r[0]); };
   F["UIImage|size"] = [](Core& c) {
     // CGSize holds two floats. Writing the pixel counts as integers makes every
     // sprite built from an image zero-sized, so the background never covers the

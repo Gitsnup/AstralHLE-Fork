@@ -203,12 +203,62 @@ void install_objc_hle(Core& core) {
     for (int i = 0; i < 6; i++) c.mem.write32(d + i * 4, b32(r[i]));
     c.ret(d);
   };
+  // Reads the top-level string entries of an XML plist into an NSDictionary.
+  // Cut the Rope 1.6 opens its Info.plist this way for CFBundleVersion, which
+  // the About screen prints; a missing value read "ver. (null)". Numbers,
+  // dates, arrays and nested dictionaries are skipped.
   F["NSDictionary|dictionaryWithContentsOfFile:"] = [](Core& c) {
-    // An empty dictionary is valid: the game checks keys and falls back to
-    // its defaults. Log the file so a missing plist is visible.
-    std::string p = nsstring_read(c, c.arg(0));
-    if (getenv("ASTRAL_XMLDBG")) c.log += "\n[plist] dictionaryWithContentsOfFile: '" + p + "'";
-    c.ret(c.objc_new_object("NSDictionary", 16));
+    std::string gp = nsstring_read(c, c.oarg(0));
+    uint32_t obj = c.objc_new_object("NSDictionary", 8);
+    std::string hp = host_path(c, gp);
+    if (hp.empty()) hp = gp;
+    if (getenv("ASTRAL_XMLDBG")) c.log += "\n[plist] dictionaryWithContentsOfFile: '" + gp + "' -> '" + hp + "'";
+    std::ifstream in(hp, std::ios::binary);
+    if (!in) { c.ret(obj); return; }
+    std::string t((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    size_t pos = t.find("<dict>");
+    if (pos == std::string::npos) { c.ret(obj); return; }   // a binary plist stays empty
+    pos += 6;
+    auto ws = [&](size_t p) { while (p < t.size() && isspace((unsigned char)t[p])) p++; return p; };
+    while (true) {
+      pos = ws(pos);
+      if (pos >= t.size() || t.compare(pos, 7, "</dict>") == 0) break;
+      if (t.compare(pos, 5, "<key>") != 0) break;
+      size_t ke = t.find("</key>", pos + 5);
+      if (ke == std::string::npos) break;
+      std::string key = t.substr(pos + 5, ke - pos - 5);
+      pos = ws(ke + 6);
+      if (t.compare(pos, 8, "<string>") == 0) {
+        size_t ve = t.find("</string>", pos + 8);
+        if (ve == std::string::npos) break;
+        c.objc_dicts[obj].push_back({ nsstring(c, key), nsstring(c, t.substr(pos + 8, ve - pos - 8)) });
+        pos = ve + 9;
+        continue;
+      }
+      if (pos >= t.size() || t[pos] != '<') break;
+      size_t ge = t.find('>', pos);
+      if (ge == std::string::npos) break;
+      std::string tag = t.substr(pos + 1, ge - pos - 1);
+      if (!tag.empty() && tag.back() == '/') { pos = ge + 1; continue; }   // <true/>, <array/>
+      size_t name_end = tag.find_first_of(" \t\r\n");
+      std::string name = tag.substr(0, name_end == std::string::npos ? tag.size() : name_end);
+      int depth = 1;
+      size_t p = ge + 1;
+      while (p < t.size() && depth > 0) {
+        size_t o = t.find('<', p);
+        if (o == std::string::npos) { p = t.size(); break; }
+        if (t.compare(o, 4, "<!--") == 0) { size_t e = t.find("-->", o); p = e == std::string::npos ? t.size() : e + 3; continue; }
+        size_t g = t.find('>', o);
+        if (g == std::string::npos) { p = t.size(); break; }
+        std::string tg = t.substr(o + 1, g - o - 1);
+        if (tg == name) depth++;
+        else if (tg == "/" + name) depth--;
+        p = g + 1;
+      }
+      pos = p;
+    }
+    if (getenv("ASTRAL_XMLDBG")) c.log += " entries=" + std::to_string(c.objc_dicts[obj].size());
+    c.ret(obj);
   };
   F["NSString|lossyCString"] = F["NSString|UTF8String"];
   F["NSString|length"] = [](Core& c) { c.ret((uint32_t)nsstring_read(c, c.cpu.r[0]).size()); };
@@ -424,7 +474,30 @@ void install_objc_hle(Core& core) {
       fprintf(stderr, "XML bundle name='%s' type='%s' dir='%s' -> '%s'\n", name.c_str(), type.c_str(), dir.c_str(), path.c_str());
     c.ret(nsstring(c, path));
   };
-  F["NSBundle|infoDictionary"] = [](Core& c) { c.ret(0); };
+  // Info.plist values, read from the bundle the game was imported from. The
+  // About screen prints "ver. %@" with CFBundleVersion: without it the text
+  // read "ver. (null)".
+  auto info_value = [](Core& c, const std::string& key, std::string& out) -> bool {
+    std::string dir = c.bundle_dir.empty() ? c.game_dir : c.bundle_dir;
+    if (key.empty() || dir.empty()) return false;
+    return read_plist_string(dir + "/Info.plist", key, out);
+  };
+  F["NSBundle|infoDictionary"] = [info_value](Core& c) {
+    uint32_t d = c.objc_new_object("NSDictionary", 8);
+    for (const char* k : { "CFBundleVersion", "CFBundleShortVersionString", "CFBundleIdentifier",
+                           "CFBundleName", "CFBundleDisplayName", "CFBundleExecutable",
+                           "CFBundleDevelopmentRegion" }) {
+      std::string v;
+      if (info_value(c, k, v)) c.objc_dicts[d].push_back({ nsstring(c, k), nsstring(c, v) });
+    }
+    c.ret(d);
+  };
+  F["NSBundle|objectForInfoDictionaryKey:"] = [info_value](Core& c) {
+    std::string key = nsstring_read(c, c.oarg(0)), v;
+    if (!info_value(c, key, v) && key == "CFBundleShortVersionString")
+      info_value(c, "CFBundleVersion", v);   // older plists have only this one
+    c.ret(v.empty() ? 0 : nsstring(c, v));
+  };
   // -loadNibNamed:owner: builds the nib next to the executable and connects its outlets.
   F["NSBundle|loadNibNamed:owner:"] = [](Core& c) {
     std::string name = nsstring_read(c, c.oarg(0));
