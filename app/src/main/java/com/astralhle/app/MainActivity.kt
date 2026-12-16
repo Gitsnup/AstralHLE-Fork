@@ -89,6 +89,8 @@ class MainActivity : Activity() {
         locked = Prefs.lockScreen(this)
         if (locked) { home.visibility = View.INVISIBLE; lock.playIntro() } else lock.visibility = View.GONE
         refresh()
+        // After an update, read the saved icons once more (Cut the Rope 1.6 once showed a menu image).
+        Thread { if (Library.repairIcons(this)) runOnUiThread { refresh() } }.start()
     }
 
     override fun onResume() {

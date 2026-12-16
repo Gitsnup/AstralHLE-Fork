@@ -8,6 +8,7 @@ import org.json.JSONObject
 import java.io.File
 import java.util.Collections
 import java.util.UUID
+import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
 
 data class Game(val id: String, val name: String, val hasIcon: Boolean, val bundleId: String = "")
@@ -142,6 +143,86 @@ object Library {
         return clean
     }
 
+    /** Names of the icon files that Info.plist lists, from old and new iOS keys. */
+    private fun plistIconNames(info: Map<String, Any?>): List<String> {
+        val out = LinkedHashSet<String>()
+        fun add(name: String?) {
+            val s = name?.trim().orEmpty()
+            if (s.isEmpty()) return
+            val png = if (s.endsWith(".png", true)) s else "$s.png"
+            out += png
+            if (!png.contains('@')) out += png.dropLast(4) + "@2x.png"
+        }
+        val icons = info["CFBundleIcons"] as? Map<*, *>
+        val primary = icons?.get("CFBundlePrimaryIcon") as? Map<*, *>
+        (primary?.get("CFBundleIconFiles") as? List<*>)?.forEach { add(it as? String) }
+        add(primary?.get("CFBundleIconName") as? String)
+        (info["CFBundleIconFiles"] as? List<*>)?.forEach { add(it as? String) }
+        add(info["CFBundleIconFile"] as? String)
+        return out.toList()
+    }
+
+    private val iconName = Regex("^(app)?icon([-_.@0-9].*)?\\.png$", RegexOption.IGNORE_CASE)
+
+    /**
+     * The game's own icon. Files named in Info.plist win. Old games have no icon
+     * keys, so pick the largest top-level PNG whose name starts with "Icon"
+     * (Icon.png, Icon@2x.png, Icon-Small.png, Icon-72.png). Menu art that only
+     * holds "icon" in its name, like Cut the Rope's menu_audio_icons_hd.png,
+     * must not match.
+     */
+    private fun pickIcon(entries: List<ZipEntry>, appDir: String, info: Map<String, Any?>): ZipEntry? {
+        val top = entries.filter {
+            !it.isDirectory && it.name.startsWith(appDir) && !it.name.removePrefix(appDir).contains('/')
+        }
+        val byName = top.associateBy { it.name.removePrefix(appDir) }
+        val listed = plistIconNames(info).mapNotNull { byName[it] }
+        if (listed.isNotEmpty()) return listed.maxByOrNull { it.size }
+        return top.filter { iconName.matches(it.name.removePrefix(appDir)) }.maxByOrNull { it.size }
+    }
+
+    /** Writes the home-screen copy of an icon: a 256 x 256 PNG. */
+    private fun saveIcon(c: Context, id: String, bmp: Bitmap?): Boolean {
+        if (bmp == null) return false
+        val scaled = Bitmap.createScaledBitmap(bmp, 256, 256, true)
+        iconFile(c, Game(id, "", true)).outputStream().use { scaled.compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return true
+    }
+
+    private const val ICON_REV = 2
+
+    /**
+     * Older builds saved the largest PNG with "icon" in its name, so Cut the Rope
+     * 1.6 showed menu_audio_icons_hd.png as its icon. Read the saved icons once
+     * more with the new rule. Returns true when a game may have a new picture.
+     */
+    fun repairIcons(c: Context): Boolean {
+        if (Prefs.getInt(c, "iconRev", 1) >= ICON_REV) return false
+        val games = list(c)
+        var changed = false
+        val fixed = games.map { g ->
+            val ipa = ipaFile(c, g)
+            if (!ipa.isFile) return@map g
+            val bmp = try {
+                ZipFile(ipa).use { zip ->
+                    val entries = Collections.list(zip.entries())
+                    val plist = entries.firstOrNull { infoRegex.matches(it.name) } ?: return@use null
+                    val appDir = plist.name.removeSuffix("Info.plist")
+                    val info = Plist.parse(zip.getInputStream(plist).readBytes())
+                    val e = pickIcon(entries, appDir, info) ?: return@use null
+                    IconDecoder.decode(zip.getInputStream(e).readBytes())
+                }
+            } catch (e: Exception) { null }
+            if (saveIcon(c, g.id, bmp)) changed = true else iconFile(c, g).delete()
+            val g2 = g.copy(hasIcon = bmp != null)
+            if (g2.hasIcon != g.hasIcon) changed = true
+            g2
+        }
+        if (fixed != games) save(c, fixed)
+        Prefs.setInt(c, "iconRev", ICON_REV)
+        return changed
+    }
+
     /** Copies the IPA into app storage and reads its name and icon. Run off the UI thread. */
     fun import(c: Context, uri: Uri, fallbackName: String): Game {
         val id = UUID.randomUUID().toString()
@@ -158,24 +239,9 @@ object Library {
                 val name = ((info["CFBundleDisplayName"] ?: info["CFBundleName"]) as? String)
                     ?.takeIf { it.isNotBlank() } ?: fallbackName
 
-                val iconEntry = entries
-                    .filter {
-                        it.name.startsWith(appDir) && it.name.removePrefix(appDir).let { n ->
-                            !n.contains('/') && n.endsWith(".png", true) && n.contains("icon", true)
-                        }
-                    }
-                    .maxByOrNull { it.size }
-                var hasIcon = false
-                if (iconEntry != null) {
-                    val bmp = IconDecoder.decode(zip.getInputStream(iconEntry).readBytes())
-                    if (bmp != null) {
-                        val scaled = Bitmap.createScaledBitmap(bmp, 256, 256, true)
-                        iconFile(c, Game(id, name, true)).outputStream().use {
-                            scaled.compress(Bitmap.CompressFormat.PNG, 100, it)
-                        }
-                        hasIcon = true
-                    }
-                }
+                val iconEntry = pickIcon(entries, appDir, info)
+                val bmp = iconEntry?.let { IconDecoder.decode(zip.getInputStream(it).readBytes()) }
+                val hasIcon = saveIcon(c, id, bmp)
                 val bundleId = (info["CFBundleIdentifier"] as? String)?.trim().orEmpty()
                 val game = Game(id, name, hasIcon, bundleId)
                 save(c, list(c) + game)
