@@ -34,7 +34,7 @@ namespace astral {
 
 // The name of the exception code in this file, printed in every report. A
 // report without this word runs older code, whatever its build date says.
-const char* eh_code_tag() { return "eh-image2"; }
+const char* eh_code_tag() { return "eh-image3"; }
 
 // The exception table and the type table are link-time data and never change
 // at run time, so the file image is the copy to trust: a game that writes over
@@ -130,7 +130,10 @@ static bool eh_frame_handler(Core& c, uint32_t lsda, int32_t site, uint32_t type
   uint32_t tt_slot = 0;
   if (tt_enc != 0xff) { uint32_t off = eh_uleb(c, p); tt_slot = p + off; }
   eh_r8(c, p++);                            // call-site encoding
-  uint32_t action_table = p + eh_uleb(c, p);
+  // Read the table length first: in one expression the compiler may use the
+  // old p, and the action table then starts one byte off (as on the phone).
+  uint32_t cs_len = eh_uleb(c, p);
+  uint32_t action_table = p + cs_len;
   uint32_t cs_lp = 0, cs_action = 0;
   for (int32_t i = 0; i < site; i++) {
     if (p >= action_table) { c.eh_reason = "call-site table ran out"; return false; }
@@ -178,7 +181,10 @@ static bool eh_frame_handler(Core& c, uint32_t lsda, int32_t site, uint32_t type
                caught.empty() ? "?" : caught.c_str(), ti);
       c.eh_reason = why;
     }
-    if (!disp) return false;
+    if (!disp) {
+      if (c.eh_reason.empty()) c.eh_reason = "action chain has no catch";
+      return false;
+    }
     ap = (uint32_t)((int32_t)ap + disp);
   }
   if (c.eh_reason.empty()) c.eh_reason = "no catch action";
