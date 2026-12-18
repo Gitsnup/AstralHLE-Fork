@@ -558,7 +558,283 @@ static void gl_tex_param(GlCtx& g, uint32_t pname, uint32_t v) {
   }
 }
 
-// ---- HLE bindings ---------------------------------------------------------------
+
+// ---- PVRTC decompression ---------------------------------------------------------
+// PowerVR Texture Compression (PVRTC 4bpp and 2bpp). Games ship .pvr files and
+// hand the compressed bytes to glCompressedTexImage2D. This is a port of the
+// reference decoder in Imagination Technologies' PowerVR SDK
+// (PVRCore/texture/PVRTDecompress.cpp, MIT licence). Without it those textures
+// never reach the renderer and their sprites draw as flat shapes.
+namespace pvrtc {
+
+struct Pixel32 { uint8_t r, g, b, a; };
+struct Pixel128S { int32_t r, g, b, a; };
+struct Word { uint32_t modulationData, colorData; };
+struct WordIndices { int P[2], Q[2], R[2], S[2]; };
+
+static Pixel32 getColorA(uint32_t colorData) {
+  Pixel32 c;
+  if ((colorData & 0x8000) != 0) {                 // opaque: RGB 554
+    c.r = (uint8_t)((colorData & 0x7c00) >> 10);
+    c.g = (uint8_t)((colorData & 0x3e0) >> 5);
+    c.b = (uint8_t)((colorData & 0x1e) | ((colorData & 0x1e) >> 4));
+    c.a = 0xf;
+  } else {                                         // transparent: ARGB 3443
+    c.r = (uint8_t)(((colorData & 0xf00) >> 7) | ((colorData & 0xf00) >> 11));
+    c.g = (uint8_t)(((colorData & 0xf0) >> 3) | ((colorData & 0xf0) >> 7));
+    c.b = (uint8_t)(((colorData & 0xe) << 1) | ((colorData & 0xe) >> 2));
+    c.a = (uint8_t)((colorData & 0x7000) >> 11);
+  }
+  return c;
+}
+
+static Pixel32 getColorB(uint32_t colorData) {
+  Pixel32 c;
+  if (colorData & 0x80000000u) {                   // opaque: RGB 555
+    c.r = (uint8_t)((colorData & 0x7c000000) >> 26);
+    c.g = (uint8_t)((colorData & 0x3e00000) >> 21);
+    c.b = (uint8_t)((colorData & 0x1f0000) >> 16);
+    c.a = 0xf;
+  } else {                                         // transparent: ARGB 3444
+    c.r = (uint8_t)(((colorData & 0xf000000) >> 23) | ((colorData & 0xf000000) >> 27));
+    c.g = (uint8_t)(((colorData & 0xf00000) >> 19) | ((colorData & 0xf00000) >> 23));
+    c.b = (uint8_t)(((colorData & 0xf0000) >> 15) | ((colorData & 0xf0000) >> 19));
+    c.a = (uint8_t)((colorData & 0x70000000) >> 27);
+  }
+  return c;
+}
+
+// Bilinear upscale of the 2x2 word colors to the word's pixels.
+static void interpolateColors(Pixel32 P, Pixel32 Q, Pixel32 R, Pixel32 S, Pixel128S* pPixel, int bpp) {
+  uint32_t wordWidth = bpp == 2 ? 8 : 4, wordHeight = 4;
+  Pixel128S hP = {P.r, P.g, P.b, P.a}, hQ = {Q.r, Q.g, Q.b, Q.a};
+  Pixel128S hR = {R.r, R.g, R.b, R.a}, hS = {S.r, S.g, S.b, S.a};
+  Pixel128S QminusP = {hQ.r - hP.r, hQ.g - hP.g, hQ.b - hP.b, hQ.a - hP.a};
+  Pixel128S SminusR = {hS.r - hR.r, hS.g - hR.g, hS.b - hR.b, hS.a - hR.a};
+  hP.r *= (int32_t)wordWidth; hP.g *= (int32_t)wordWidth; hP.b *= (int32_t)wordWidth; hP.a *= (int32_t)wordWidth;
+  hR.r *= (int32_t)wordWidth; hR.g *= (int32_t)wordWidth; hR.b *= (int32_t)wordWidth; hR.a *= (int32_t)wordWidth;
+  if (bpp == 2) {
+    for (uint32_t x = 0; x < wordWidth; x++) {
+      Pixel128S result = {4 * hP.r, 4 * hP.g, 4 * hP.b, 4 * hP.a};
+      Pixel128S dY = {hR.r - hP.r, hR.g - hP.g, hR.b - hP.b, hR.a - hP.a};
+      for (uint32_t y = 0; y < wordHeight; y++) {
+        pPixel[y * wordWidth + x].r = (result.r >> 7) + (result.r >> 2);
+        pPixel[y * wordWidth + x].g = (result.g >> 7) + (result.g >> 2);
+        pPixel[y * wordWidth + x].b = (result.b >> 7) + (result.b >> 2);
+        pPixel[y * wordWidth + x].a = (result.a >> 5) + (result.a >> 1);
+        result.r += dY.r; result.g += dY.g; result.b += dY.b; result.a += dY.a;
+      }
+      hP.r += QminusP.r; hP.g += QminusP.g; hP.b += QminusP.b; hP.a += QminusP.a;
+      hR.r += SminusR.r; hR.g += SminusR.g; hR.b += SminusR.b; hR.a += SminusR.a;
+    }
+  } else {
+    for (uint32_t y = 0; y < wordHeight; y++) {
+      Pixel128S result = {4 * hP.r, 4 * hP.g, 4 * hP.b, 4 * hP.a};
+      Pixel128S dY = {hR.r - hP.r, hR.g - hP.g, hR.b - hP.b, hR.a - hP.a};
+      for (uint32_t x = 0; x < wordWidth; x++) {
+        pPixel[y * wordWidth + x].r = (result.r >> 6) + (result.r >> 1);
+        pPixel[y * wordWidth + x].g = (result.g >> 6) + (result.g >> 1);
+        pPixel[y * wordWidth + x].b = (result.b >> 6) + (result.b >> 1);
+        pPixel[y * wordWidth + x].a = (result.a >> 4) + (result.a);
+        result.r += dY.r; result.g += dY.g; result.b += dY.b; result.a += dY.a;
+      }
+      hP.r += QminusP.r; hP.g += QminusP.g; hP.b += QminusP.b; hP.a += QminusP.a;
+      hR.r += SminusR.r; hR.g += SminusR.g; hR.b += SminusR.b; hR.a += SminusR.a;
+    }
+  }
+}
+
+static void unpackModulations(const Word& word, int32_t offsetX, int32_t offsetY,
+                              int32_t modulationValues[16][8], int32_t modulationModes[16][8], int bpp) {
+  uint32_t WordModMode = word.colorData & 0x1;
+  uint32_t ModulationBits = word.modulationData;
+  if (bpp == 2) {
+    if (WordModMode) {
+      if (ModulationBits & 0x1) {
+        if (ModulationBits & (0x1 << 20)) WordModMode = 3;
+        else WordModMode = 2;
+        if (ModulationBits & (0x1 << 21)) ModulationBits |= (0x1 << 20);
+        else ModulationBits &= ~(0x1 << 20);
+      }
+      if (ModulationBits & 0x2) ModulationBits |= 0x1;
+      else ModulationBits &= ~0x1;
+      for (uint8_t y = 0; y < 4; y++) {
+        for (uint8_t x = 0; x < 8; x++) {
+          modulationModes[x + offsetX][y + offsetY] = (int32_t)WordModMode;
+          if (((x ^ y) & 1) == 0) {
+            modulationValues[x + offsetX][y + offsetY] = (int32_t)(ModulationBits & 3);
+            ModulationBits >>= 2;
+          }
+        }
+      }
+    } else {
+      for (uint8_t y = 0; y < 4; y++) {
+        for (uint8_t x = 0; x < 8; x++) {
+          modulationModes[x + offsetX][y + offsetY] = (int32_t)WordModMode;
+          if (ModulationBits & 1) modulationValues[x + offsetX][y + offsetY] = 0x3;
+          else modulationValues[x + offsetX][y + offsetY] = 0x0;
+          ModulationBits >>= 1;
+        }
+      }
+    }
+  } else {
+    if (WordModMode) {
+      for (uint8_t y = 0; y < 4; y++) {
+        for (uint8_t x = 0; x < 4; x++) {
+          int32_t& v = modulationValues[y + offsetY][x + offsetX];
+          v = (int32_t)(ModulationBits & 3);
+          if (v == 1) v = 4;
+          else if (v == 2) v = 14;     // +10 marks a punch-through alpha pixel
+          else if (v == 3) v = 8;
+          ModulationBits >>= 2;
+        }
+      }
+    } else {
+      for (uint8_t y = 0; y < 4; y++) {
+        for (uint8_t x = 0; x < 4; x++) {
+          int32_t& v = modulationValues[y + offsetY][x + offsetX];
+          v = (int32_t)(ModulationBits & 3);
+          v *= 3;
+          if (v > 3) v -= 1;
+          ModulationBits >>= 2;
+        }
+      }
+    }
+  }
+}
+
+static int32_t getModulationValues(int32_t modulationValues[16][8], int32_t modulationModes[16][8],
+                                   uint32_t xPos, uint32_t yPos, int bpp) {
+  if (bpp == 2) {
+    static const int32_t RepVals0[4] = {0, 3, 5, 8};
+    if (modulationModes[xPos][yPos] == 0) return RepVals0[modulationValues[xPos][yPos]];
+    if (((xPos ^ yPos) & 1) == 0) return RepVals0[modulationValues[xPos][yPos]];
+    else if (modulationModes[xPos][yPos] == 1)
+      return (RepVals0[modulationValues[xPos][yPos - 1]] + RepVals0[modulationValues[xPos][yPos + 1]] +
+              RepVals0[modulationValues[xPos - 1][yPos]] + RepVals0[modulationValues[xPos + 1][yPos]] + 2) / 4;
+    else if (modulationModes[xPos][yPos] == 2)
+      return (RepVals0[modulationValues[xPos - 1][yPos]] + RepVals0[modulationValues[xPos + 1][yPos]] + 1) / 2;
+    else
+      return (RepVals0[modulationValues[xPos][yPos - 1]] + RepVals0[modulationValues[xPos][yPos + 1]] + 1) / 2;
+  }
+  if (bpp == 4) return modulationValues[xPos][yPos];
+  return 0;
+}
+
+static void pvrtcGetDecompressedPixels(const Word& P, const Word& Q, const Word& R, const Word& S,
+                                       Pixel32* pColorData, int bpp) {
+  int32_t modulationValues[16][8];
+  int32_t modulationModes[16][8];
+  Pixel128S upscaledColorA[32];
+  Pixel128S upscaledColorB[32];
+  uint32_t wordWidth = 4, wordHeight = 4;
+  if (bpp == 2) wordWidth = 8;
+  unpackModulations(P, 0, 0, modulationValues, modulationModes, bpp);
+  unpackModulations(Q, (int32_t)wordWidth, 0, modulationValues, modulationModes, bpp);
+  unpackModulations(R, 0, (int32_t)wordHeight, modulationValues, modulationModes, bpp);
+  unpackModulations(S, (int32_t)wordWidth, (int32_t)wordHeight, modulationValues, modulationModes, bpp);
+  interpolateColors(getColorA(P.colorData), getColorA(Q.colorData), getColorA(R.colorData), getColorA(S.colorData), upscaledColorA, bpp);
+  interpolateColors(getColorB(P.colorData), getColorB(Q.colorData), getColorB(R.colorData), getColorB(S.colorData), upscaledColorB, bpp);
+  for (uint32_t y = 0; y < wordHeight; y++) {
+    for (uint32_t x = 0; x < wordWidth; x++) {
+      int32_t mod = getModulationValues(modulationValues, modulationModes, x + wordWidth / 2, y + wordHeight / 2, bpp);
+      bool punchthroughAlpha = false;
+      if (mod > 10) { punchthroughAlpha = true; mod -= 10; }
+      Pixel128S result;
+      result.r = (upscaledColorA[y * wordWidth + x].r * (8 - mod) + upscaledColorB[y * wordWidth + x].r * mod) / 8;
+      result.g = (upscaledColorA[y * wordWidth + x].g * (8 - mod) + upscaledColorB[y * wordWidth + x].g * mod) / 8;
+      result.b = (upscaledColorA[y * wordWidth + x].b * (8 - mod) + upscaledColorB[y * wordWidth + x].b * mod) / 8;
+      if (punchthroughAlpha) result.a = 0;
+      else result.a = (upscaledColorA[y * wordWidth + x].a * (8 - mod) + upscaledColorB[y * wordWidth + x].a * mod) / 8;
+      if (bpp == 2) {
+        pColorData[y * wordWidth + x].r = (uint8_t)result.r;
+        pColorData[y * wordWidth + x].g = (uint8_t)result.g;
+        pColorData[y * wordWidth + x].b = (uint8_t)result.b;
+        pColorData[y * wordWidth + x].a = (uint8_t)result.a;
+      } else {
+        pColorData[y + x * wordHeight].r = (uint8_t)result.r;
+        pColorData[y + x * wordHeight].g = (uint8_t)result.g;
+        pColorData[y + x * wordHeight].b = (uint8_t)result.b;
+        pColorData[y + x * wordHeight].a = (uint8_t)result.a;
+      }
+    }
+  }
+}
+
+static uint32_t wrapWordIndex(uint32_t numWords, int word) { return (uint32_t)((word + (int)numWords) % (int)numWords); }
+
+static uint32_t TwiddleUV(uint32_t XSize, uint32_t YSize, uint32_t XPos, uint32_t YPos) {
+  uint32_t MinDimension = XSize, MaxValue = YPos, Twiddled = 0, SrcBitPos = 1, DstBitPos = 1;
+  int ShiftCount = 0;
+  if (YSize < XSize) { MinDimension = YSize; MaxValue = XPos; }
+  while (SrcBitPos < MinDimension) {
+    if (YPos & SrcBitPos) Twiddled |= DstBitPos;
+    if (XPos & SrcBitPos) Twiddled |= (DstBitPos << 1);
+    SrcBitPos <<= 1;
+    DstBitPos <<= 2;
+    ShiftCount += 1;
+  }
+  MaxValue >>= ShiftCount;
+  Twiddled |= (MaxValue << (2 * ShiftCount));
+  return Twiddled;
+}
+
+static void mapDecompressedData(Pixel32* pOutput, uint32_t width, const Pixel32* pWord, const WordIndices& words, int bpp) {
+  uint32_t wordWidth = 4, wordHeight = 4;
+  if (bpp == 2) wordWidth = 8;
+  for (uint32_t y = 0; y < wordHeight / 2; y++) {
+    for (uint32_t x = 0; x < wordWidth / 2; x++) {
+      pOutput[(((words.P[1] * wordHeight) + y + wordHeight / 2) * width + words.P[0] * wordWidth + x + wordWidth / 2)] = pWord[y * wordWidth + x];
+      pOutput[(((words.Q[1] * wordHeight) + y + wordHeight / 2) * width + words.Q[0] * wordWidth + x)] = pWord[y * wordWidth + x + wordWidth / 2];
+      pOutput[(((words.R[1] * wordHeight) + y) * width + words.R[0] * wordWidth + x + wordWidth / 2)] = pWord[(y + wordHeight / 2) * wordWidth + x];
+      pOutput[(((words.S[1] * wordHeight) + y) * width + words.S[0] * wordWidth + x)] = pWord[(y + wordHeight / 2) * wordWidth + x + wordWidth / 2];
+    }
+  }
+}
+
+static bool isPowerOf2(uint32_t v) { return v && ((v & (v - 1)) == 0); }
+
+// Decode one PVRTC surface. Returns RGBA8888 pixels (0xAARRGGBB) row by row,
+// or an empty vector if the size is not valid for PVRTC.
+static std::vector<uint32_t> decompress(const uint8_t* src, uint32_t width, uint32_t height, bool two_bit) {
+  int bpp = two_bit ? 2 : 4;
+  uint32_t wordWidth = two_bit ? 8 : 4, wordHeight = 4;
+  if (width < wordWidth || height < wordHeight || !isPowerOf2(width) || !isPowerOf2(height) ||
+      (width % wordWidth) || (height % wordHeight))
+    return {};
+  uint32_t numXWords = width / wordWidth, numYWords = height / wordHeight;
+  std::vector<Pixel32> pixels((size_t)width * height);
+  std::vector<Pixel32> wordPixels((size_t)wordWidth * wordHeight);
+  const uint32_t* words32 = reinterpret_cast<const uint32_t*>(src);
+  for (int32_t wy = -1; wy < (int32_t)numYWords - 1; wy++) {
+    for (int32_t wx = -1; wx < (int32_t)numXWords - 1; wx++) {
+      WordIndices idx;
+      idx.P[0] = (int)wrapWordIndex(numXWords, wx);     idx.P[1] = (int)wrapWordIndex(numYWords, wy);
+      idx.Q[0] = (int)wrapWordIndex(numXWords, wx + 1); idx.Q[1] = (int)wrapWordIndex(numYWords, wy);
+      idx.R[0] = (int)wrapWordIndex(numXWords, wx);     idx.R[1] = (int)wrapWordIndex(numYWords, wy + 1);
+      idx.S[0] = (int)wrapWordIndex(numXWords, wx + 1); idx.S[1] = (int)wrapWordIndex(numYWords, wy + 1);
+      uint32_t off[4] = {
+        TwiddleUV(numXWords, numYWords, idx.P[0], idx.P[1]) * 2,
+        TwiddleUV(numXWords, numYWords, idx.Q[0], idx.Q[1]) * 2,
+        TwiddleUV(numXWords, numYWords, idx.R[0], idx.R[1]) * 2,
+        TwiddleUV(numXWords, numYWords, idx.S[0], idx.S[1]) * 2,
+      };
+      Word P = {words32[off[0]], words32[off[0] + 1]};
+      Word Q = {words32[off[1]], words32[off[1] + 1]};
+      Word R = {words32[off[2]], words32[off[2] + 1]};
+      Word S = {words32[off[3]], words32[off[3] + 1]};
+      pvrtcGetDecompressedPixels(P, Q, R, S, wordPixels.data(), bpp);
+      mapDecompressedData(pixels.data(), width, wordPixels.data(), idx, bpp);
+    }
+  }
+  std::vector<uint32_t> out(pixels.size());
+  for (size_t i = 0; i < pixels.size(); i++)
+    out[i] = ((uint32_t)pixels[i].a << 24) | ((uint32_t)pixels[i].r << 16) | ((uint32_t)pixels[i].g << 8) | pixels[i].b;
+  return out;
+}
+
+}  // namespace pvrtc
+
 // ---- HLE bindings ---------------------------------------------------------------
 void install_gl_hle(Core& c) {
   auto& F = c.fns;
@@ -811,11 +1087,29 @@ void install_gl_hle(Core& c) {
     };
   F["_glCompressedTexImage2D"] = [&](Core& c) {
     // target, level, format, w, h, border, imageSize, data
-    if (gl_dbg()) {
-      uint32_t d = c.arg(7);
-      fprintf(stderr, "GL compressed %ux%u fmt=%x size=%u data=%08x head=%08x %08x\n",
-              c.arg(3), c.arg(4), c.arg(2), c.arg(6), d, d ? c.mem.read32(d) : 0, d ? c.mem.read32(d + 4) : 0);
+    // PVRTC (0x8C00..0x8C03) is decoded here; only level 0 is drawn, so the
+    // mip levels that follow it are skipped. Other formats stay empty.
+    uint32_t target = c.arg(0), level = c.arg(1), fmt = c.arg(2), w = c.arg(3), h = c.arg(4);
+    uint32_t isize = c.arg(6), data = c.arg(7);
+    bool two_bit = fmt == 0x8C01 || fmt == 0x8C03;
+    bool ok = false;
+    if (target == 0x0DE1 && level == 0 && data && w && h && w <= 4096 && h <= 4096 && fmt >= 0x8C00 && fmt <= 0x8C03) {
+      uint32_t need = two_bit ? (w * h / 4) : (w * h / 2);
+      if (isize >= need) {
+        std::vector<uint8_t> src(need);
+        for (uint32_t i = 0; i < need; i++) src[i] = c.mem.read8(data + i);
+        std::vector<uint32_t> px = pvrtc::decompress(src.data(), w, h, two_bit);
+        if (!px.empty()) {
+          GlTexture t;
+          t.w = w; t.h = h;
+          t.px = std::move(px);
+          g.texs[g.cur_tex] = std::move(t);
+          ok = true;
+        }
+      }
     }
+    if (gl_dbg()) fprintf(stderr, "GL compressed %ux%u lvl=%u fmt=%x size=%u data=%08x ok=%d id=%u\n",
+                          w, h, level, fmt, isize, data, (int)ok, g.cur_tex);
     c.ret(0);
   };
   F["_glCopyTexImage2D"] = [&](Core& c) { c.ret(0); };
