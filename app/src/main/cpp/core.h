@@ -189,10 +189,13 @@ class Core {
   // it, and games use the difference to move a dragged object.
   float touch_prev_x = 160, touch_prev_y = 240;
   uint32_t touch_tap_count = 1;              // -[UITouch tapCount]
-  bool touch_down = false;                   // a finger is on the screen now
-  bool touch_down_pending = false;           // a press starts on the next frame
-  bool touch_moved = false;                  // the finger moved since the last frame
-  bool touch_up_pending = false;             // the press ends on the next frame
+  // Touches the app or a UI test posted since the last frame, in the order
+  // they came. The run loop delivers them at the end of the next frame. Keep
+  // every event: a fast tap can put a press and its release, or the release
+  // of one press and the start of the next, into the same frame. Collapsing
+  // them into one press left the game's view holding the first finger and
+  // it then ignored every touch after that.
+  std::vector<TouchEvent> touch_queue;
   int touch_phase = 0;                       // UITouch phase of the current event (1 began, 2 moved, 3 ended)
   // One UITouch object lives for the whole press. UIKit hands the same object
   // to the began, moved and ended callbacks, and a game that matches them by

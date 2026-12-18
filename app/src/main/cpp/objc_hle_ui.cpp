@@ -226,12 +226,13 @@ bool Core::run_frame() {
   }
   // Synthetic touches: a press can stay down for many frames, so the game can
   // drag. Each event carries a phase: 0 = down, 1 = move, 2 = up.
+  // Touches the app posted are added in the order they came, so an up and
+  // the next down in one frame stay two separate events.
   std::vector<TouchEvent> evs;
   for (auto& ev : touch_events)
     if (ev.frame == frames_run) evs.push_back(ev);
-  if (touch_down_pending) { evs.push_back({frames_run, touch_x, touch_y, 0}); touch_down_pending = false; touch_down = true; }
-  if (touch_moved) { evs.push_back({frames_run, touch_x, touch_y, 1}); touch_moved = false; }
-  if (touch_up_pending) { evs.push_back({frames_run, touch_x, touch_y, 2}); touch_up_pending = false; touch_down = false; }
+  for (auto& ev : touch_queue) { ev.frame = frames_run; evs.push_back(ev); }
+  touch_queue.clear();
   // Old landscape apps draw into a portrait window and the core turns that
   // picture for the screen. A touch arrives in screen coordinates; turn it
   // back so the game gets the window coordinates its views are laid out in.

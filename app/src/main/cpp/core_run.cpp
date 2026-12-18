@@ -283,29 +283,23 @@ void Core::run_audio_callbacks() {
   for (auto& d : due) call_guest(d.cb, { d.user, d.queue, d.buffer });
 }
 
+// Touches wait in a queue, in arrival order, for the end of the next frame.
+// The frame number is filled in when the frame delivers them.
 void Core::post_touch(float x, float y) {
-  touch_x = x;
-  touch_y = y;
-  touch_down_pending = true;   // a tap: press and release in the next frame
-  touch_up_pending = true;
+  touch_queue.push_back({0, x, y, 0});   // a tap: press and release in the next frame
+  touch_queue.push_back({0, x, y, 2});
 }
 
 void Core::post_touch_down(float x, float y) {
-  touch_x = x;
-  touch_y = y;
-  touch_down_pending = true;
+  touch_queue.push_back({0, x, y, 0});
 }
 
 void Core::post_touch_move(float x, float y) {
-  touch_x = x;
-  touch_y = y;
-  touch_moved = true;
+  touch_queue.push_back({0, x, y, 1});
 }
 
 void Core::post_touch_up(float x, float y) {
-  touch_x = x;
-  touch_y = y;
-  touch_up_pending = true;
+  touch_queue.push_back({0, x, y, 2});
 }
 
 std::string Core::session_report() {
