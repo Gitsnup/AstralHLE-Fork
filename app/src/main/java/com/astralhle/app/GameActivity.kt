@@ -38,6 +38,12 @@ class GameActivity : Activity() {
     private lateinit var reportPanel: ScrollView
     private lateinit var report: TextView
     private val nativeLock = Any()
+    // Touches wait here for the game loop. The UI thread must not call into the
+    // core itself: the game loop holds nativeLock for a whole frame, so a slow
+    // frame would freeze the screen and the tap would arrive too late.
+    private val touchLock = Any()
+    private val touchQueue = ArrayList<Touch>()
+    private class Touch(val phase: Int, val x: Float, val y: Float)
     private var fpsView: TextView? = null
     private var frames = 0
     private var lastTs = System.nanoTime()
@@ -148,7 +154,10 @@ class GameActivity : Activity() {
                         // for the UI thread on every frame (that wait caused the stutter).
                         while (!closing) {
                             val t0 = System.nanoTime()
-                            val ok = synchronized(nativeLock) { AstralCore.sessionStep() && AstralCore.sessionFrame(px) }
+                            val ok = synchronized(nativeLock) {
+                                drainTouches()
+                                AstralCore.sessionStep() && AstralCore.sessionFrame(px)
+                            }
                             if (!ok) break
                             if (!shown) {
                                 shown = true
@@ -320,8 +329,20 @@ class GameActivity : Activity() {
     }
 
     // phase: 0 = finger down, 1 = finger moved, 2 = finger up.
+    // Runs on the UI thread: only queue the touch, never wait for a frame.
     private fun sendTouch(phase: Int, x: Float, y: Float) {
-        if (AstralCore.ensureLoaded()) synchronized(nativeLock) { AstralCore.sessionTouch(x, y, phase) }
+        synchronized(touchLock) { touchQueue.add(Touch(phase, x, y)) }
+    }
+
+    // Runs on the game loop thread, inside nativeLock, before the next frame.
+    private fun drainTouches() {
+        val batch: List<Touch>
+        synchronized(touchLock) {
+            if (touchQueue.isEmpty()) return
+            batch = ArrayList(touchQueue)
+            touchQueue.clear()
+        }
+        for (t in batch) AstralCore.sessionTouch(t.x, t.y, t.phase)
     }
 
     private fun countFrame() {
