@@ -349,4 +349,37 @@ void Core::tap_controls(float x, float y) {
   }
 }
 
+// A landscape session starts in the portrait layout, as iPhone OS before 8
+// did: the screen bounds are 320x480 and the app builds its window that way.
+// A game that wants the old turned window sets a landscape status bar
+// orientation during its launch (see UIApplication|setStatusBarOrientation:);
+// the core then turns its picture and its taps (present_rotation()).
+// Any other landscape game lays out in the landscape interface: its windows
+// and the views that fill the screen are turned to 480x320 here, before the
+// first frame, so a game that draws a 480x320 scene (from its view bounds)
+// draws straight into a landscape framebuffer.
+void Core::make_window_landscape() {
+  if (ui_fb_w <= ui_fb_h) return;             // a portrait session is already right
+  const float pw = (float)(ui_fb_w < ui_fb_h ? ui_fb_w : ui_fb_h);   // 320
+  const float ph = (float)(ui_fb_w < ui_fb_h ? ui_fb_h : ui_fb_w);   // 480
+  std::vector<uint32_t> wins;
+  if (ui_window) wins.push_back(ui_window);
+  for (auto& kv : objc_obj_class)
+    if (kv.second == "UIWindow" && kv.first != ui_window) wins.push_back(kv.first);
+  for (uint32_t win : wins) {
+    std::function<void(uint32_t)> turn = [&](uint32_t v) {
+      float r[4];
+      uikit_detail::get_rect(*this, v, r);
+      if (r[2] == pw && r[3] == ph) uikit_detail::set_rect(*this, v, r[0], r[1], ph, pw);
+      auto it = view_subviews.find(v);
+      if (it != view_subviews.end())
+        for (uint32_t sv : it->second) turn(sv);
+    };
+    turn(win);
+  }
+  // The GL framebuffer is the window's drawable. If the game already made it
+  // at the portrait size, give it the landscape size too before anything drew.
+  if (gl_ctx && gl_ctx->fb_w == (uint32_t)pw && gl_ctx->fb_h == (uint32_t)ph) gl_ctx->resize_fb((uint32_t)ph, (uint32_t)pw);
+}
+
 }  // namespace astral

@@ -254,6 +254,12 @@ bool Core::run_frame() {
       }
     }
   }
+  // Tally the events for the report (the last one in window coordinates).
+  for (auto& e : evs) {
+    touch_count[e.phase == 0 ? 0 : e.phase == 1 ? 1 : 2]++;
+    touch_report_x = e.x; touch_report_y = e.y;
+    touch_report_to.clear();
+  }
   // A press on a stored UIControl action runs it first: buttons in a message
   // box are UIKit views over a GL view, and the GL view would take the tap.
   for (auto& e : evs) {
@@ -324,7 +330,7 @@ bool Core::run_frame() {
       const char* sel = e.phase == 0 ? "touchesBegan:withEvent:"
                       : e.phase == 1 ? "touchesMoved:withEvent:" : "touchesEnded:withEvent:";
       bool takes = objc_responds_to(vcls, sel);
-      if (takes) objc_call(vc, sel, { ts, ev });
+      if (takes) { touch_report_to = vcls; objc_call(vc, sel, { ts, ev }); }
       if (getenv("ASTRAL_TOUCHDBG"))
         note("\n[dbg] touch " + std::string(sel) + " at " + std::to_string((int)e.x) + "," + std::to_string((int)e.y) +
              " to " + vcls + (takes ? " (sent)" : " (no method)"));
@@ -403,6 +409,12 @@ void install_objc_hle_ui(Fwd& F) {
       if (c.stop_after_hle) return;
       c.log += "\n[dbg] didActive ok";
     } else c.log += "\n[dbg] didActive not implemented in game";
+    // A landscape app that never asked UIKit to turn its window through
+    // -[UIApplication setStatusBarOrientation:] lays out in the landscape
+    // interface. Its window and the views that fill the screen get that size
+    // now, before the first frame, so a game that builds its view from the
+    // screen bounds draws a landscape picture straight into a landscape window.
+    if (c.ui_fb_w > c.ui_fb_h && !c.ui_self_turned) c.make_window_landscape();
     if (c.state_addr) c.log += "\n[dbg] post-launch state=" + std::to_string(c.mem.read32(c.state_addr)) + " flag=" + std::to_string(c.mem.read32(c.sound_flag_addr));
     if (c.state_addr) c.log += "\n[dbg] post-launch state=" + std::to_string(c.mem.read32(c.state_addr)) + " flag=" + std::to_string(c.mem.read32(c.sound_flag_addr));
     if (c.state_addr) { g_watch_addr = c.state_watch ? c.state_watch : c.state_addr; g_watch_log = &g_watch_buf; g_watch_buf.clear(); }
@@ -517,7 +529,13 @@ void install_objc_hle_ui(Fwd& F) {
   F["UIApplication|setStatusBarHidden:animated:"] = [](Core& c) { c.ret(0); };
   F["UIApplication|setStatusBarStyle:"] = [](Core& c) { c.ret(0); };
   F["UIApplication|setStatusBarOrientation:"] = [](Core& c) {
-    c.ui_status_bar_orientation = (int)c.oarg(0);   // the first argument, not self in r0
+    int o = (int)c.oarg(0);   // the first argument, not self in r0
+    c.ui_status_bar_orientation = o;
+    // A landscape game that sets a landscape status bar orientation during its
+    // launch wants the old pre-iOS 8 window: a portrait window that UIKit turns
+    // for the screen, with the picture and the taps turned with it. Keep its
+    // portrait layout; the launch then leaves its window alone.
+    if ((o == 3 || o == 4) && c.ui_fb_w > c.ui_fb_h && c.frames_run == 0 && c.gl_draws == 0) c.ui_self_turned = true;
     c.ret(0);
   };
   F["UIApplication|setStatusBarOrientation:animated:"] = F["UIApplication|setStatusBarOrientation:"];

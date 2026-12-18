@@ -163,7 +163,9 @@ void install_uikit_hle(Core& core) {
   };
   // On iPhone OS before 8 the screen is always the portrait device size
   // (320x480). A landscape app lays out in that space and UIKit turns its
-  // window; the core does the same turn when it composes the screen.
+  // window; the core does the same turn when it composes the screen. A
+  // landscape app that does not ask for that turn gets its window laid out in
+  // the landscape interface at the end of its launch (see make_window_landscape()).
   F["UIScreen|applicationFrame"] = [](Core& c) {
     float w = (float)(c.ui_fb_w < c.ui_fb_h ? c.ui_fb_w : c.ui_fb_h);
     float h = (float)(c.ui_fb_w < c.ui_fb_h ? c.ui_fb_h : c.ui_fb_w);

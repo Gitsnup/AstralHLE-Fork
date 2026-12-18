@@ -315,6 +315,16 @@ std::string Core::session_report() {
   r += "GL draws: " + std::to_string(gl_draws) + ", texImage2D: " + std::to_string(gl_teximgs) + "\n";
   r += "Audio: " + audio.stats() + "\n";
   r += "Frames composed: " + std::to_string(ui_frames) + "\n";
+  r += "Screen: " + std::to_string(ui_fb_w) + "x" + std::to_string(ui_fb_h);
+  if (gl_ctx) r += ", GL framebuffer: " + std::to_string(gl_ctx->fb_w) + "x" + std::to_string(gl_ctx->fb_h) +
+                   ", picture turn: " + std::to_string(present_rotation());
+  r += "\n";
+  r += "Touches: " + std::to_string(touch_count[0]) + " down, " + std::to_string(touch_count[1]) +
+       " move, " + std::to_string(touch_count[2]) + " up";
+  if (touch_count[0] + touch_count[1] + touch_count[2] > 0)
+    r += "; last at " + std::to_string((int)(touch_report_x + 0.5f)) + "," + std::to_string((int)(touch_report_y + 0.5f)) +
+         " -> " + (touch_report_to.empty() ? std::string("no view") : touch_report_to);
+  r += "\n";
   r += std::string("Force run: ") + (force_run ? "on (unimplemented calls return nil)" : "off") + "\n";
   if (!objc_missed.empty()) {
     r += "\nCalls not implemented yet (" + std::to_string(objc_missed.size()) + " unique):\n";

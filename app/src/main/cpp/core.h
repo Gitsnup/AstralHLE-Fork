@@ -165,6 +165,13 @@ class Core {
   int ui_status_bar_orientation = 0;
   int plist_orientation = 0;                 // UIInterfaceOrientation from Info.plist, 0 if none
   int present_rotation() const;              // 0 = none, 1 = turn picture counter-clockwise, 2 = clockwise
+  // A landscape game that sets a landscape status bar orientation during its
+  // launch lays out in a portrait window and draws its picture turned: the old
+  // pre-iOS 8 way, where UIKit turns the window for the screen. The core turns
+  // the picture and the taps of such a game. A landscape game that does not
+  // ask for that is laid out in the landscape interface at the end of launch.
+  bool ui_self_turned = false;
+  void make_window_landscape();
   std::vector<std::string> watch_ivars;           // outlet names sampled every 30 frames
   std::unordered_map<std::string, uint32_t> watch_objs;
   std::unordered_map<std::string, std::vector<std::pair<float, float>>> watch_tracks;
@@ -192,6 +199,12 @@ class Core {
   // identity needs that.
   uint32_t touch_obj = 0;
   uint32_t touch_view = 0;                   // the view the touch was sent to (-[UITouch view])
+  // Touch tally for the session report: how many touch events the core got,
+  // and where the last one went. A phone report can then show whether a tap
+  // reached the game at all, and which view took it.
+  uint32_t touch_count[3] = {0, 0, 0};       // began, moved, ended
+  float touch_report_x = 0, touch_report_y = 0;
+  std::string touch_report_to;               // class of the view that took the last event, empty if none
   uint32_t audio_flag_delay = 15;             // frames to wait after AudioQueueStart before signaling
   // A message resolves once, then the (class, selector) pair is cached, like the
   // method cache a real Objective-C runtime keeps. A cached message is one hash
