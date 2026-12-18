@@ -326,6 +326,17 @@ bool Core::load_file(const std::string& path) {
           if (read_plist_string(plist, "CFBundleExecutable", exe) && !exe.empty()) app_name = exe;
         }
       }
+      // The initial interface orientation: an old landscape app draws in a
+      // portrait window and expects UIKit to turn it.
+      if (!plist_orientation) {
+        std::string o;
+        if (read_plist_string(plist, "UIInterfaceOrientation", o)) {
+          if (o.find("LandscapeRight") != std::string::npos) plist_orientation = 3;
+          else if (o.find("LandscapeLeft") != std::string::npos) plist_orientation = 4;
+          else if (o.find("PortraitUpsideDown") != std::string::npos) plist_orientation = 2;
+          else if (o.find("Portrait") != std::string::npos) plist_orientation = 1;
+        }
+      }
     }
   }
   if (!main_nib.empty()) log += "Main nib: " + main_nib + "\n";

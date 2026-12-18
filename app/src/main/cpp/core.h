@@ -107,6 +107,7 @@ class Core {
     uint32_t stack = 0;                    // base of the stack we gave it
     uint32_t tag = 0;                      // selector, when the loop was posted to us
     uint32_t obj = 0;                      // its NSThread, so currentThread is stable
+    uint32_t yielded_frame = 0xFFFFFFFFu;  // frame in which it gave its turn back
   };
   std::vector<GuestThread> threads;
   uint32_t thread_index = 0;               // the thread whose slice is running now
@@ -162,6 +163,8 @@ class Core {
   // UIInterfaceOrientation the app set, 0 until it does. Games rotate their
   // picture and their touch mapping from it, so it must read back as set.
   int ui_status_bar_orientation = 0;
+  int plist_orientation = 0;                 // UIInterfaceOrientation from Info.plist, 0 if none
+  int present_rotation() const;              // 0 = none, 1 = turn picture counter-clockwise, 2 = clockwise
   std::vector<std::string> watch_ivars;           // outlet names sampled every 30 frames
   std::unordered_map<std::string, uint32_t> watch_objs;
   std::unordered_map<std::string, std::vector<std::pair<float, float>>> watch_tracks;

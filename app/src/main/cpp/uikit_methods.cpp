@@ -100,11 +100,13 @@ void install_uikit_views(Core& core) {
   F["UIEvent|allTouches"] = [](Core& c) { c.ret(c.touch_set_obj); };
   F["UIEvent|touchesForView:"] = [](Core& c) { c.ret(c.touch_set_obj); };
   F["UIEvent|touchesForWindow:"] = [](Core& c) { c.ret(c.touch_set_obj); };
-  // The orientation the app asked for, and a default that matches the screen
-  // the session draws at. A game rotates its content from this value.
+  // The orientation the app asked for, then the one in Info.plist, then a
+  // default that matches the screen the session draws at. A game rotates its
+  // content from this value.
   F["UIApplication|statusBarOrientation"] = [](Core& c) {
     if (c.ui_status_bar_orientation) { c.ret((uint32_t)c.ui_status_bar_orientation); return; }
-    c.ret(c.ui_fb_w > c.ui_fb_h ? 4u : 1u);   // 4 = landscape right, 1 = portrait
+    if (c.plist_orientation) { c.ret((uint32_t)c.plist_orientation); return; }
+    c.ret(c.ui_fb_w > c.ui_fb_h ? 3u : 1u);   // 3 = landscape right, 1 = portrait
   };
   F["UIApplication|statusBarFrame"] = [](Core& c) { uikit_detail::write_rect(c, c.objc_stret_dest, 0, 0, 320, 20); };
 

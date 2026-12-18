@@ -445,9 +445,21 @@ void install_hle(Core& core) {
   // A thread that waits or yields gives the rest of the frame back to us, so
   // its loop advances one step per frame instead of spinning at host speed.
   // A wait does not end the thread's slice: the slice itself is the bound, and
-  // ending it on every wait starves a thread that polls.
+  // ending it on every wait starves a thread that polls. sched_yield does end
+  // it: the caller says it has no work to do now.
   auto yield_fn = [](Core& c) { c.ret(0); };
-  F["_sched_yield"] = yield_fn;
+  F["_sched_yield"] = [](Core& c) {
+    c.ret(0);
+    if (c.thread_running) {
+      // Return from the trap first: the next slice resumes at the instruction
+      // after the call, not at the trap again.
+      c.cpu.return_from_trap();
+      c.thread_yield = true;
+      c.stop_after_hle = true;
+      // It gave the frame back: do not run it a second time in this frame.
+      if (c.thread_index < c.threads.size()) c.threads[c.thread_index].yielded_frame = c.frames_run;
+    }
+  };
   F["_usleep"] = yield_fn;
   F["_sleep"] = yield_fn;
   F["_nanosleep"] = yield_fn;
@@ -547,7 +559,7 @@ void install_hle(Core& core) {
   // A CF time is a double in r0:r1. It only takes part in differences, so the
   // emulated second counter is enough.
   F["_CFAbsoluteTimeGetCurrent"] = [](Core& c) { ret_double(c, c.emu_time); };
-  for (const char* n : {"_usleep", "_sleep", "_nanosleep", "_sched_yield"}) F[n] = [](Core& c) { c.ret(0); };
+  for (const char* n : {"_usleep", "_sleep", "_nanosleep"}) F[n] = [](Core& c) { c.ret(0); };
 
   // ---------------------------------------------------------------- pthread (single threaded for now)
   for (const char* n : {"_pthread_mutex_init", "_pthread_mutex_lock", "_pthread_mutex_unlock", "_pthread_mutex_destroy", "_pthread_mutex_trylock",

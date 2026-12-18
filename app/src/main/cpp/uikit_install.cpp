@@ -161,10 +161,13 @@ void install_uikit_hle(Core& core) {
     if (!c.ui_screen_obj) c.ui_screen_obj = c.objc_new_object("UIScreen", 8);
     c.ret(c.ui_screen_obj);
   };
-  // The screen is the size the session composes at, so a game that lays out
-  // from -[UIScreen bounds] gets the space its picture really has.
+  // On iPhone OS before 8 the screen is always the portrait device size
+  // (320x480). A landscape app lays out in that space and UIKit turns its
+  // window; the core does the same turn when it composes the screen.
   F["UIScreen|applicationFrame"] = [](Core& c) {
-    write_rect(c, c.objc_stret_dest, 0, 0, (float)c.ui_fb_w, (float)c.ui_fb_h);
+    float w = (float)(c.ui_fb_w < c.ui_fb_h ? c.ui_fb_w : c.ui_fb_h);
+    float h = (float)(c.ui_fb_w < c.ui_fb_h ? c.ui_fb_h : c.ui_fb_w);
+    write_rect(c, c.objc_stret_dest, 0, 0, w, h);
   };
   F["UIScreen|bounds"] = F["UIScreen|applicationFrame"];
   F["UIScreen|scale"] = [](Core& c) { c.ret(b32(1.0f)); };
@@ -178,13 +181,17 @@ void install_uikit_hle(Core& core) {
   };
   F["UIView|frame"] = [](Core& c) {
     float r[4]; get_rect(c, c.cpu.r[0], r);
-    float w = r[2] > 0 ? r[2] : (float)c.ui_fb_w, h = r[3] > 0 ? r[3] : (float)c.ui_fb_h;
+    float dw = (float)(c.ui_fb_w < c.ui_fb_h ? c.ui_fb_w : c.ui_fb_h);
+    float dh = (float)(c.ui_fb_w < c.ui_fb_h ? c.ui_fb_h : c.ui_fb_w);
+    float w = r[2] > 0 ? r[2] : dw, h = r[3] > 0 ? r[3] : dh;
     write_rect(c, c.objc_stret_dest, r[0], r[1], w, h);
   };
   F["UIView|bounds"] = [](Core& c) {
     float r[4]; get_rect(c, c.cpu.r[0], r);
     // A full-screen view that was never given a frame reports the screen size.
-    float w = r[2] > 0 ? r[2] : (float)c.ui_fb_w, h = r[3] > 0 ? r[3] : (float)c.ui_fb_h;
+    float dw = (float)(c.ui_fb_w < c.ui_fb_h ? c.ui_fb_w : c.ui_fb_h);
+    float dh = (float)(c.ui_fb_w < c.ui_fb_h ? c.ui_fb_h : c.ui_fb_w);
+    float w = r[2] > 0 ? r[2] : dw, h = r[3] > 0 ? r[3] : dh;
     write_rect(c, c.objc_stret_dest, 0, 0, w, h);
   };
   F["UIView|center"] = [](Core& c) {

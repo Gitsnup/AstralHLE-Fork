@@ -2,6 +2,7 @@
 #include "core.h"
 #include "objc_internal.h"
 #include "gles.h"
+#include "uikit_detail.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -75,6 +76,11 @@ bool Core::thread_tick() {
   for (size_t ti = 0; ti < threads.size(); ti++) {
     GuestThread& th = threads[ti];
     if (!th.ready || th.finished) continue;
+    // A thread that yielded (sched_yield) already took its turn in this frame.
+    // A second pass is only for a thread that waits for main-thread work; an
+    // engine loop that posts its update and yields would otherwise run the
+    // game twice per frame and do each frame's work twice.
+    if (th.yielded_frame == frames_run) continue;
     thread_index = (uint32_t)ti;
     eh_thread_key = (uint32_t)ti + 1;   // this stack's own exception chain
     Cpu saved = cpu;
@@ -226,6 +232,28 @@ bool Core::run_frame() {
   if (touch_down_pending) { evs.push_back({frames_run, touch_x, touch_y, 0}); touch_down_pending = false; touch_down = true; }
   if (touch_moved) { evs.push_back({frames_run, touch_x, touch_y, 1}); touch_moved = false; }
   if (touch_up_pending) { evs.push_back({frames_run, touch_x, touch_y, 2}); touch_up_pending = false; touch_down = false; }
+  // Old landscape apps draw into a portrait window and the core turns that
+  // picture for the screen. A touch arrives in screen coordinates; turn it
+  // back so the game gets the window coordinates its views are laid out in.
+  int present_rot = present_rotation();
+  if (present_rot && !evs.empty()) {
+    const float sw = (float)ui_fb_w, sh = (float)ui_fb_h;
+    const float fw = gl_ctx ? (float)gl_ctx->fb_w : sh, fh = gl_ctx ? (float)gl_ctx->fb_h : sw;
+    for (auto& e : evs) {
+      float x = e.x, y = e.y;
+      if (x < 0) x = 0;
+      if (x >= sw) x = sw - 1;
+      if (y < 0) y = 0;
+      if (y >= sh) y = sh - 1;
+      if (present_rot == 1) {   // screen is the window turned 90 degrees counter-clockwise
+        e.x = (fw - 1) - y * fw / sh;
+        e.y = x * fh / sw;
+      } else {                  // turned clockwise
+        e.x = y * fw / sh;
+        e.y = (fh - 1) - x * fh / sw;
+      }
+    }
+  }
   // A press on a stored UIControl action runs it first: buttons in a message
   // box are UIKit views over a GL view, and the GL view would take the tap.
   for (auto& e : evs) {
@@ -489,7 +517,7 @@ void install_objc_hle_ui(Fwd& F) {
   F["UIApplication|setStatusBarHidden:animated:"] = [](Core& c) { c.ret(0); };
   F["UIApplication|setStatusBarStyle:"] = [](Core& c) { c.ret(0); };
   F["UIApplication|setStatusBarOrientation:"] = [](Core& c) {
-    c.ui_status_bar_orientation = (int)c.arg(0);
+    c.ui_status_bar_orientation = (int)c.oarg(0);   // the first argument, not self in r0
     c.ret(0);
   };
   F["UIApplication|setStatusBarOrientation:animated:"] = F["UIApplication|setStatusBarOrientation:"];
@@ -524,10 +552,26 @@ void install_objc_hle_ui(Fwd& F) {
   F["EAGLContext|setCurrentContext:"] = [](Core& c) { c.ret(1); };
   F["EAGLContext|currentContext"] = [](Core& c) { c.ret(c.cpu.r[0]); };
   F["EAGLContext|renderbufferStorage:fromDrawable:"] = [](Core& c) {
-    // The drawable is the window-sized CAEAGLLayer. Give the software GL
-    // framebuffer the screen size, because the game asks for it next through
-    // glGetRenderbufferParameterivOES and stores it as its view size.
-    if (c.gl_ctx) c.gl_ctx->resize_fb(c.ui_fb_w, c.ui_fb_h);
+    // The drawable is the CAEAGLLayer of the EAGL view. Its size is the view's
+    // frame, as on the device: an old landscape app has a portrait 320x480
+    // window even though the screen around it is landscape. A game reads this
+    // size back through glGetRenderbufferParameterivOES. Without a view to
+    // ask, keep the size the session composes at.
+    uint32_t drawable = c.oarg(1);
+    bool sized = false;
+    if (c.gl_ctx && drawable) {
+      for (auto& kv : c.objc_obj_payload) {
+        if (kv.second != drawable) continue;
+        float w = uikit_detail::fbits(c.mem.read32(kv.first + 12));
+        float h = uikit_detail::fbits(c.mem.read32(kv.first + 16));
+        if (w >= 1 && h >= 1 && w <= 4096 && h <= 4096) {
+          c.gl_ctx->resize_fb((uint32_t)w, (uint32_t)h);
+          sized = true;
+          break;
+        }
+      }
+    }
+    if (c.gl_ctx && !sized) c.gl_ctx->resize_fb(c.ui_fb_w, c.ui_fb_h);
     c.ret(1);
   };
   // One presented frame is one emulated frame: an engine thread that draws
