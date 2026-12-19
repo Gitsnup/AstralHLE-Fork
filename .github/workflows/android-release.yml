@@ -13,13 +13,14 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Extract app module from app.zip (if not already committed)
+      - name: Extract app_old module from app.zip (if not already committed)
         run: |
-          if [ ! -d app ]; then
+          if [ ! -d app_old ]; then
             unzip -q app.zip
-            echo "Extracted app/ from app.zip"
+            mv app app_old
+            echo "Extracted app_old/ from app.zip"
           else
-            echo "Using committed app/ sources"
+            echo "Using committed app_old/ sources"
           fi
 
       - name: Set up JDK 17
@@ -54,14 +55,14 @@ jobs:
 
       - name: Build APKs (signed with the shared keystore)
         run: |
-          gradle :app:assembleDebug --stacktrace
-          gradle :app:assembleRelease --stacktrace || true
+          gradle :app_old:assembleDebug --stacktrace
+          gradle :app_old:assembleRelease --stacktrace || true
 
       - name: Prepare APK files
         run: |
           mkdir -p apk-out
-          cp app/build/outputs/apk/debug/*.apk apk-out/ 2>/dev/null || true
-          cp app/build/outputs/apk/release/*.apk apk-out/ 2>/dev/null || true
+          cp app_old/build/outputs/apk/debug/*.apk apk-out/ 2>/dev/null || true
+          cp app_old/build/outputs/apk/release/*.apk apk-out/ 2>/dev/null || true
           cd apk-out
           for f in *.apk; do mv "$f" "AstralHLE-${GITHUB_REF_NAME:-build}-$f"; done
           ls -la

@@ -4,7 +4,7 @@
 # Needs zlib headers. If they are not in the default include path, set
 # ZLIB_INC and ZLIB_LIB (e.g. ZLIB_INC=$HOME/zlib/include ZLIB_LIB=$HOME/zlib/lib).
 set -e
-SRC=../app/src/main/cpp
+SRC=../app_old/src/main/cpp
 CXX=${CXX:-g++}
 ZINC=${ZLIB_INC:-}
 ZLIB=${ZLIB_LIB:-}

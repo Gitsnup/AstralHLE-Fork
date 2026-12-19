@@ -1,0 +1,41 @@
+﻿
+Microsoft Visual Studio Solution File, Format Version 12.00
+# Visual Studio Version 17
+VisualStudioVersion = 17.0.31903.59
+MinimumVisualStudioVersion = 10.0.40219.1
+Project("{2150E333-8FDC-42A3-9474-1A3956D46DE8}") = "src", "src", "{596CCD4B-E431-47A8-9C72-8B91C9F24A77}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AstralHLE.Core", "src\AstralHLE.Core\AstralHLE.Core.csproj", "{75A3CA08-A3FD-4591-9B22-2CD374AC1C2A}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AstralHLE.Cli", "src\AstralHLE.Cli\AstralHLE.Cli.csproj", "{973B287B-BB62-40A4-987D-7320FE514EFE}"
+EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "AstralHLE.Android", "src\AstralHLE.Android\AstralHLE.Android.csproj", "{6B8776A2-D8AF-4001-98F6-9387B1D6779A}"
+EndProject
+Global
+	GlobalSection(SolutionConfigurationPlatforms) = preSolution
+		Debug|Any CPU = Debug|Any CPU
+		Release|Any CPU = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(SolutionProperties) = preSolution
+		HideSolutionNode = FALSE
+	EndGlobalSection
+	GlobalSection(ProjectConfigurationPlatforms) = postSolution
+		{75A3CA08-A3FD-4591-9B22-2CD374AC1C2A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{75A3CA08-A3FD-4591-9B22-2CD374AC1C2A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{75A3CA08-A3FD-4591-9B22-2CD374AC1C2A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{75A3CA08-A3FD-4591-9B22-2CD374AC1C2A}.Release|Any CPU.Build.0 = Release|Any CPU
+		{973B287B-BB62-40A4-987D-7320FE514EFE}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{973B287B-BB62-40A4-987D-7320FE514EFE}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{973B287B-BB62-40A4-987D-7320FE514EFE}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{973B287B-BB62-40A4-987D-7320FE514EFE}.Release|Any CPU.Build.0 = Release|Any CPU
+		{6B8776A2-D8AF-4001-98F6-9387B1D6779A}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{6B8776A2-D8AF-4001-98F6-9387B1D6779A}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{6B8776A2-D8AF-4001-98F6-9387B1D6779A}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{6B8776A2-D8AF-4001-98F6-9387B1D6779A}.Release|Any CPU.Build.0 = Release|Any CPU
+	EndGlobalSection
+	GlobalSection(NestedProjects) = preSolution
+		{75A3CA08-A3FD-4591-9B22-2CD374AC1C2A} = {596CCD4B-E431-47A8-9C72-8B91C9F24A77}
+		{973B287B-BB62-40A4-987D-7320FE514EFE} = {596CCD4B-E431-47A8-9C72-8B91C9F24A77}
+		{6B8776A2-D8AF-4001-98F6-9387B1D6779A} = {596CCD4B-E431-47A8-9C72-8B91C9F24A77}
+	EndGlobalSection
+EndGlobal

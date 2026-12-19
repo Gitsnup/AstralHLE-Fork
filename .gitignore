@@ -3,7 +3,7 @@
 /local.properties
 /.idea
 /build
-/app/build
+/app_old/build
 
 # Headless harness output (screenshots, logs)
 /core-tests/out/
@@ -14,6 +14,10 @@
 
 # Build objects
 *.o
+
+# C# build output
+/csharp/**/bin/
+/csharp/**/obj/
 
 # Signing keys
 *.jks

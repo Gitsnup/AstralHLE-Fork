@@ -14,15 +14,16 @@ jobs:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Prepare app module (committed app/ preferred; app.zip fallback)
+      - name: Prepare app_old module (committed app_old/ preferred; app.zip fallback)
         run: |
-          if [ -d app ]; then
-            echo "Using committed app/ sources (canonical; app.zip kept as historical snapshot)"
+          if [ -d app_old ]; then
+            echo "Using committed app_old/ sources (canonical; app.zip kept as historical snapshot)"
           elif [ -f app.zip ]; then
             unzip -q app.zip
-            echo "Extracted app/ from app.zip"
+            mv app app_old
+            echo "Extracted app_old/ from app.zip"
           else
-            echo "::error::No app/ directory and no app.zip found"
+            echo "::error::No app_old/ directory and no app.zip found"
             exit 1
           fi
 
@@ -57,11 +58,11 @@ jobs:
           } >> "$GITHUB_ENV"
 
       - name: Build debug APK
-        run: gradle :app:assembleDebug --stacktrace
+        run: gradle :app_old:assembleDebug --stacktrace
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: AstralHLE-debug-APK
-          path: app/build/outputs/apk/debug/*.apk
+          path: app_old/build/outputs/apk/debug/*.apk
           if-no-files-found: error
