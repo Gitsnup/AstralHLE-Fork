@@ -1,6 +1,6 @@
 # AstralHLE-Fork
 
-Fork of an Android app that is being built to run old iPhone OS games (iPhone OS 1 to iOS 5) on Android 7.0+.
+Fork of an Android app that is being built to run old iPhone OS games (iPhone OS 1 to iOS 6) on Android 7.0+.
 
 ## Status
 Somewhat into development. The launcher, the settings and quite a lot of the high-level emulation core work. Unfortunately, there is quite some lag when being used.
@@ -11,8 +11,8 @@ Somewhat into development. The launcher, the settings and quite a lot of the hig
 - Settings: quality, display mode, FPS counter and corner, graphics backend, device model, language,
   RAM limit, time and date
 - Games open in portrait or landscape, as the game asks
-- Floating button to close a game
-- Emulation core in C++: Mach-O loader, ARMv6 interpreter (ARM, Thumb, VFP), C library functions
+- Floating button to close a game and capture a screenshot
+- Emulation core in C++ (now C-Sharp): Mach-O loader, ARMv6 interpreter (ARM, Thumb, VFP), C library functions
 - Certain games
 
 ## Notes
