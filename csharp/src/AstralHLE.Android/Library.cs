@@ -133,7 +133,7 @@ public static class Library
                     string rel = e.FullName.Substring(appPrefix.Length);
                     if (rel.Length == 0 || rel.Contains("..")) continue;
                     var f = new JFile(outDir, rel);
-                    Directory.CreateDirectory(Path.GetDirectoryName(f.Path));
+                    Directory.CreateDirectory(System.IO.Path.GetDirectoryName(f.Path));
                     using (var i = e.Open())
                     using (var o = File.Create(f.Path))
                         i.CopyTo(o);
@@ -312,7 +312,7 @@ public static class Library
         if (bmp == null) return false;
         var scaled = Bitmap.CreateScaledBitmap(bmp, 256, 256, true);
         var file = iconFile(c, new Game(id, "", true));
-        using (var os = new Java.IO.FileOutputStream(file.Path))
+        using (var os = System.IO.File.Create(file.Path))
         {
             scaled.Compress(Bitmap.CompressFormat.Png, 100, os);
         }

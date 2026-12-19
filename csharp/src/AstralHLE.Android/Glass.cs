@@ -4,6 +4,7 @@ using System;
 using Android.Content;
 using Android.Graphics;
 using Android.Views;
+using Path = Android.Graphics.Path;
 
 namespace AstralHLE.Android;
 
@@ -32,7 +33,7 @@ public static class Wallpaper
         Matrix m = new Matrix();
         m.PostScale(s, s);
         m.PostTranslate((w - src.Width * s) / 2f, (h - src.Height * s) / 2f);
-        new Canvas(outBmp).DrawBitmap(src, m, new Paint(PaintFlags.FilterBitmapFlag));
+        new Canvas(outBmp).DrawBitmap(src, m, new Paint(PaintFlags.FilterBitmap));
         if (!ReferenceEquals(src, outBmp)) src.Recycle();
         cover = outBmp; cw = w; ch = h;
 
@@ -57,7 +58,7 @@ public static class Wallpaper
         cm.PostConcat(br);
         Bitmap tinted = Bitmap.CreateBitmap(sw, sh, Bitmap.Config.Argb8888);
         Paint fp = new Paint();
-        fp.ColorFilter = new ColorMatrixColorFilter(cm);
+        fp.SetColorFilter(new ColorMatrixColorFilter(cm));
         new Canvas(tinted).DrawBitmap(blurSmall, 0f, 0f, fp);
         blurred = Bitmap.CreateScaledBitmap(tinted, w, h, true);
     }
@@ -97,7 +98,7 @@ public static class Wallpaper
 public static class Glass
 {
     private static readonly int[] loc = new int[2];
-    private static readonly Paint bmpPaint = new Paint(PaintFlags.FilterBitmapFlag);
+    private static readonly Paint bmpPaint = new Paint(PaintFlags.FilterBitmap);
     private static readonly Paint fill = new Paint(PaintFlags.AntiAlias);
     private static readonly Paint stroke = new Paint(PaintFlags.AntiAlias);
     private static readonly Path unit;
@@ -155,32 +156,32 @@ public static class Glass
         c.Save();
         c.ClipPath(shape);
         c.DrawBitmap(blur, null, new RectF(-loc[0], -loc[1], -loc[0] + sw, -loc[1] + sh), bmpPaint);
-        fill.Shader = null;
+        fill.SetShader(null);
         fill.Color = Color.Argb(tint, 232, 232, 255);
         c.DrawRect(rect, fill);
         float bandH = Math.Min(rect.Height() * 0.5f, 64 * d);
-        fill.Shader = new LinearGradient(0f, rect.Top, 0f, rect.Top + bandH,
-            Color.Argb(52, 255, 255, 255), Color.Argb(0, 255, 255, 255), Shader.TileMode.Clamp);
+        fill.SetShader(new LinearGradient(0f, rect.Top, 0f, rect.Top + bandH,
+            Color.Argb(52, 255, 255, 255), Color.Argb(0, 255, 255, 255), Shader.TileMode.Clamp));
         c.DrawRect(rect.Left, rect.Top, rect.Right, rect.Top + bandH, fill);
-        fill.Shader = new LinearGradient(0f, rect.Bottom - bandH * 0.6f, 0f, rect.Bottom,
-            Color.Argb(0, 255, 255, 255), Color.Argb(18, 255, 255, 255), Shader.TileMode.Clamp);
+        fill.SetShader(new LinearGradient(0f, rect.Bottom - bandH * 0.6f, 0f, rect.Bottom,
+            Color.Argb(0, 255, 255, 255), Color.Argb(18, 255, 255, 255), Shader.TileMode.Clamp));
         c.DrawRect(rect.Left, rect.Bottom - bandH * 0.6f, rect.Right, rect.Bottom, fill);
-        fill.Shader = null;
+        fill.SetShader(null);
         // soft inner glow along the edge
         float[] widths = { 10f, 6f, 3f };
         int[] alphas = { 10, 18, 30 };
         for (int i = 0; i < widths.Length; i++)
         {
             int a = alphas[i];
-            stroke.Shader = RimShader(rect, a * 3, a / 2, a * 2);
+            stroke.SetShader(RimShader(rect, a * 3, a / 2, a * 2));
             stroke.StrokeWidth = widths[i] * d;
             c.DrawPath(shape, stroke);
         }
         c.Restore();
-        stroke.Shader = RimShader(rect, 215, 26, 130);
+        stroke.SetShader(RimShader(rect, 215, 26, 130));
         stroke.StrokeWidth = 1.3f * d;
         c.DrawPath(shape, stroke);
-        stroke.Shader = null;
+        stroke.SetShader(null);
     }
 
     /** Glass edge, glow and highlight drawn on top of an app icon. */
@@ -188,32 +189,32 @@ public static class Glass
     {
         c.Save();
         c.ClipPath(path);
-        fill.Shader = new LinearGradient(0f, rect.Top, 0f, rect.Top + rect.Height() * 0.5f,
-            Color.Argb(66, 255, 255, 255), Color.Argb(0, 255, 255, 255), Shader.TileMode.Clamp);
+        fill.SetShader(new LinearGradient(0f, rect.Top, 0f, rect.Top + rect.Height() * 0.5f,
+            Color.Argb(66, 255, 255, 255), Color.Argb(0, 255, 255, 255), Shader.TileMode.Clamp));
         c.DrawRect(rect.Left, rect.Top, rect.Right, rect.Top + rect.Height() * 0.5f, fill);
-        fill.Shader = new LinearGradient(0f, rect.Bottom - rect.Height() * 0.3f, 0f, rect.Bottom,
-            Color.Argb(0, 255, 255, 255), Color.Argb(34, 255, 255, 255), Shader.TileMode.Clamp);
+        fill.SetShader(new LinearGradient(0f, rect.Bottom - rect.Height() * 0.3f, 0f, rect.Bottom,
+            Color.Argb(0, 255, 255, 255), Color.Argb(34, 255, 255, 255), Shader.TileMode.Clamp));
         c.DrawRect(rect.Left, rect.Bottom - rect.Height() * 0.3f, rect.Right, rect.Bottom, fill);
-        fill.Shader = null;
+        fill.SetShader(null);
         float[] widths = { 8f, 4f, 2f };
         int[] alphas = { 12, 24, 40 };
         for (int i = 0; i < widths.Length; i++)
         {
             int a = alphas[i];
-            stroke.Shader = RimShader(rect, a * 3, a / 2, a * 2);
+            stroke.SetShader(RimShader(rect, a * 3, a / 2, a * 2));
             stroke.StrokeWidth = widths[i] * d;
             c.DrawPath(path, stroke);
         }
         c.Restore();
-        stroke.Shader = RimShader(rect, 230, 30, 150);
+        stroke.SetShader(RimShader(rect, 230, 30, 150));
         stroke.StrokeWidth = 1.4f * d;
         c.DrawPath(path, stroke);
-        stroke.Shader = null;
+        stroke.SetShader(null);
     }
 
     public static void DrawShadow(Canvas c, RectF rect, float d)
     {
-        fill.Shader = null;
+        fill.SetShader(null);
         fill.Color = Color.Argb(70, 0, 0, 0);
         RectF r = new RectF(rect.Left, rect.Top + 4 * d, rect.Right, rect.Bottom + 4 * d);
         c.DrawPath(Squircle(r), fill);
@@ -239,7 +240,7 @@ public static class StatusBar
 
     static StatusBar()
     {
-        p.Typeface = Typeface.Create("sans-serif-medium", TypefaceStyle.Normal);
+        p.SetTypeface(Typeface.Create("sans-serif-medium", TypefaceStyle.Normal));
         line.SetStyle(Paint.Style.Stroke);
     }
 

@@ -104,9 +104,9 @@ public static class Prefs
         try
         {
             string s = getStr(c, "backend", "AUTO");
-            return Enum.TryParse<Backend>(s, false, out var b) ? b : Backend.AUTO;
+            return Enum.TryParse<global::AstralHLE.Android.Backend>(s, false, out var b) ? b : global::AstralHLE.Android.Backend.AUTO;
         }
-        catch { return Backend.AUTO; }
+        catch { return global::AstralHLE.Android.Backend.AUTO; }
     }
     public static int deviceIndex(Context c) => getInt(c, "device", 0);
     public static int languageIndex(Context c) => getInt(c, "language", 0);
@@ -144,7 +144,7 @@ public static class GpuPolicy
     public static bool isHighEnd(Context c)
     {
         var am = (ActivityManager)c.GetSystemService(Context.ActivityService);
-        return Build.VERSION.SdkInt >= BuildVersionCodes.Q && !am.LowRamDevice && totalRamGb(c) >= 5.5;
+        return Build.VERSION.SdkInt >= BuildVersionCodes.Q && !am.IsLowRamDevice && totalRamGb(c) >= 5.5;
     }
 
     /// <summary>What the emulator really uses. Auto picks Vulkan only on capable, high-end, Android 10+ phones.</summary>
@@ -185,7 +185,7 @@ public static class Clock
         Prefs.getBool(c, "timeAuto", true)
             ? Java.Lang.JavaSystem.CurrentTimeMillis()
             : Java.Lang.JavaSystem.CurrentTimeMillis() + Prefs.getLong(c, "timeOffset", 0L);
-    public static bool is24(Context c) => Prefs.getBool(c, "time24", Android.Text.Format.DateFormat.Is24HourFormat(c));
+    public static bool is24(Context c) => Prefs.getBool(c, "time24", global::Android.Text.Format.DateFormat.Is24HourFormat(c));
     public static string timeText(Context c) =>
         new Java.Text.SimpleDateFormat(is24(c) ? "HH:mm" : "h:mm", Java.Util.Locale.Default).Format(new Java.Util.Date(now(c)));
     public static string dateText(Context c) =>
@@ -203,9 +203,9 @@ public static class Clock
 /// <summary>Saves a capture of the emulator picture (no app controls in it) as a PNG.</summary>
 public static class Shots
 {
-    public static string save(Context c, Android.Graphics.Bitmap bmp)
+    public static string save(Context c, global::Android.Graphics.Bitmap bmp)
     {
-        string name = "AstralHLE-" + new Java.Text.SimpleDateFormat("yyyyMMdd-HHmmss", Java.Util.Locale.US).Format(new Java.Util.Date()) + ".png";
+        string name = "AstralHLE-" + new Java.Text.SimpleDateFormat("yyyyMMdd-HHmmss", Java.Util.Locale.Us).Format(new Java.Util.Date()) + ".png";
         // Android 10 and newer: write into the gallery without any permission.
         if (Build.VERSION.SdkInt >= BuildVersionCodes.Q)
         {
@@ -214,13 +214,13 @@ public static class Shots
                 var info = new ContentValues();
                 info.Put("display_name", name);
                 info.Put("mime_type", "image/png");
-                info.Put("relative_path", Android.OS.Environment.DirectoryPictures + "/AstralHLE");
+                info.Put("relative_path", global::Android.OS.Environment.DirectoryPictures + "/AstralHLE");
                 var uri = c.ContentResolver.Insert(MediaStore.Images.Media.ExternalContentUri, info);
                 if (uri != null)
                 {
                     using (var os = c.ContentResolver.OpenOutputStream(uri))
                     {
-                        if (os != null) bmp.Compress(Android.Graphics.Bitmap.CompressFormat.Png, 100, os);
+                        if (os != null) bmp.Compress(global::Android.Graphics.Bitmap.CompressFormat.Png, 100, os);
                     }
                     return "Saved to Pictures/AstralHLE";
                 }
@@ -233,12 +233,12 @@ public static class Shots
         // Older Android, or the gallery refused: keep it in the app's own folder.
         try
         {
-            var dir = new JFile(c.GetExternalFilesDir(Android.OS.Environment.DirectoryPictures) ?? c.FilesDir, "captures");
+            var dir = new JFile(c.GetExternalFilesDir(global::Android.OS.Environment.DirectoryPictures) ?? c.FilesDir, "captures");
             if (!dir.Exists()) dir.Mkdirs();
             var f = new JFile(dir, name);
-            using (var os = new Java.IO.FileOutputStream(f))
+            using (var os = System.IO.File.Create(f.AbsolutePath))
             {
-                bmp.Compress(Android.Graphics.Bitmap.CompressFormat.Png, 100, os);
+                bmp.Compress(global::Android.Graphics.Bitmap.CompressFormat.Png, 100, os);
             }
             return "Saved to " + f.AbsolutePath;
         }
@@ -248,7 +248,7 @@ public static class Shots
         }
     }
 
-    public static string Save(Context c, Android.Graphics.Bitmap bmp) => save(c, bmp);
+    public static string Save(Context c, global::Android.Graphics.Bitmap bmp) => save(c, bmp);
 }
 
 public static class BatteryInfo
@@ -262,7 +262,7 @@ public static class BatteryInfo
         int scale = i.GetIntExtra(BatteryManager.ExtraScale, 100);
         int st = i.GetIntExtra(BatteryManager.ExtraStatus, -1);
         int pct = (level >= 0 && scale > 0) ? level * 100 / scale : 100;
-        return (pct, st == BatteryManager.BatteryStatusCharging || st == BatteryManager.BatteryStatusFull);
+        return (pct, st == (int)global::Android.OS.BatteryStatus.Charging || st == (int)global::Android.OS.BatteryStatus.Full);
     }
 
     public static (int, bool) Read(Context c) => read(c);

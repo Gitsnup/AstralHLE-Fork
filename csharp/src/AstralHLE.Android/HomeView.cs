@@ -8,6 +8,7 @@ using Android.Content;
 using Android.Graphics;
 using Android.Views;
 using Android.Views.Animations;
+using Path = Android.Graphics.Path;
 
 namespace AstralHLE.Android;
 
@@ -39,9 +40,9 @@ public sealed class HomeView : View
     private readonly float d;
     private readonly float sd;
     private readonly int slop;
-    private readonly Paint bg = new Paint(PaintFlags.FilterBitmapFlag);
+    private readonly Paint bg = new Paint(PaintFlags.FilterBitmap);
     private readonly Paint dim = new Paint();
-    private readonly Paint bmpPaint = new Paint(PaintFlags.AntiAlias | PaintFlags.FilterBitmapFlag);
+    private readonly Paint bmpPaint = new Paint(PaintFlags.AntiAlias | PaintFlags.FilterBitmap);
     private readonly Paint art = new Paint(PaintFlags.AntiAlias);
     private readonly Paint label = new Paint(PaintFlags.AntiAlias);
     private readonly Paint dot = new Paint(PaintFlags.AntiAlias);
@@ -76,7 +77,7 @@ public sealed class HomeView : View
         label.Color = Color.White;
         label.TextSize = 11.5f * sd;
         label.TextAlign = Paint.Align.Center;
-        label.Typeface = Typeface.Create("sans-serif-medium", TypefaceStyle.Normal);
+        label.SetTypeface(Typeface.Create("sans-serif-medium", TypefaceStyle.Normal));
         label.SetShadowLayer(3 * d, 0f, 1 * d, Color.Argb(160, 0, 0, 0));
         longPress = new UiRunnable(() =>
         {
@@ -118,7 +119,7 @@ public sealed class HomeView : View
     public void PlayIntro()
     {
         ValueAnimator a = ValueAnimator.OfFloat(0f, 1f);
-        a.Duration = 780;
+        a.SetDuration(780);
         a.SetInterpolator(new DecelerateInterpolator(1f));
         a.AddUpdateListener(new UpdateListener(va => { introP = Anim.F(va); Invalidate(); }));
         a.Start();
@@ -283,14 +284,14 @@ public sealed class HomeView : View
         Glass.IconOverlay(c, r, path, d);
         if (a < 1f) c.Restore();
         c.Restore();
-        string text = Android.Text.TextUtils.Ellipsize(new Java.Lang.String(item.label),
-            new Android.Text.TextPaint(label), r.Width() + 18 * d, Android.Text.TextUtils.TruncateAt.End)?.ToString() ?? "";
+        string text = global::Android.Text.TextUtils.Ellipsize(item.label,
+            new global::Android.Text.TextPaint(label), r.Width() + 18 * d, global::Android.Text.TextUtils.TruncateAt.End) ?? "";
         if (a >= 0.99f) c.DrawText(text, cx, r.Bottom + 17 * d, label);
     }
 
     private void Gradient(RectF r, int c0, int c1)
     {
-        art.Shader = new LinearGradient(0f, r.Top, 0f, r.Bottom, c0, c1, Shader.TileMode.Clamp);
+        art.SetShader(new LinearGradient(0f, r.Top, 0f, r.Bottom, c0, c1, Shader.TileMode.Clamp));
         art.SetStyle(Paint.Style.Fill);
     }
 
@@ -298,7 +299,7 @@ public sealed class HomeView : View
     {   // game without an icon: calm glass tile, no letters
         Gradient(r, Color.Rgb(74, 84, 120), Color.Rgb(30, 34, 58));
         c.DrawRect(r, art);
-        art.Shader = null;
+        art.SetShader(null);
         art.Color = Color.Argb(200, 255, 255, 255);
         Path p = new Path();
         float cx = r.CenterX(), cy = r.CenterY(), s = r.Width() * 0.17f;
@@ -310,7 +311,7 @@ public sealed class HomeView : View
     {
         Gradient(r, Color.Rgb(96, 208, 156), Color.Rgb(22, 118, 112));
         c.DrawRect(r, art);
-        art.Shader = null;
+        art.SetShader(null);
         art.Color = Color.White;
         art.SetStyle(Paint.Style.Stroke);
         art.StrokeWidth = r.Width() * 0.1f;
@@ -326,7 +327,7 @@ public sealed class HomeView : View
     {
         Gradient(r, Color.Rgb(206, 209, 217), Color.Rgb(110, 114, 126));
         c.DrawRect(r, art);
-        art.Shader = null;
+        art.SetShader(null);
         float cx = r.CenterX(), cy = r.CenterY(), s = r.Width();
         art.Color = Color.Rgb(52, 54, 62);
         for (int i = 0; i < 12; i++)
@@ -368,15 +369,15 @@ public sealed class HomeView : View
         {
             case MotionEventActions.Down:
                 settleAnim?.Cancel();
-                downX = e.X; downY = e.Y; moved = false; longPressed = false;
-                pressedItem = Hit(e.X, e.Y);
+                downX = e.GetX(); downY = e.GetY(); moved = false; longPressed = false;
+                pressedItem = Hit(e.GetX(), e.GetY());
                 if (pressedItem != null) pressedItem.pressed = true;
                 Invalidate();
                 PostDelayed(longPress, 520);
                 break;
             case MotionEventActions.Move:
-                float dx = e.X - downX;
-                if (!moved && Math.Abs(dx) > slop * 1.5f && Math.Abs(dx) > Math.Abs(e.Y - downY))
+                float dx = e.GetX() - downX;
+                if (!moved && Math.Abs(dx) > slop * 1.5f && Math.Abs(dx) > Math.Abs(e.GetY() - downY))
                 {
                     moved = true;
                     RemoveCallbacks(longPress);
@@ -396,7 +397,7 @@ public sealed class HomeView : View
                 RemoveCallbacks(longPress);
                 Item upItem = pressedItem;
                 if (moved) Settle();
-                else if (!longPressed && upItem != null && e.ActionMasked == MotionEventActions.Up && ReferenceEquals(Hit(e.X, e.Y), upItem))
+                else if (!longPressed && upItem != null && e.ActionMasked == MotionEventActions.Up && ReferenceEquals(Hit(e.GetX(), e.GetY()), upItem))
                 {
                     upItem.pressed = false; pressedItem = null; Invalidate(); Click(upItem);
                     return true;
@@ -434,7 +435,7 @@ public sealed class HomeView : View
         else if (dragX > w / 5 && page > 0) page--;
         dragX += (page - old) * w;   // keep the picture continuous after the page index changed
         ValueAnimator a = ValueAnimator.OfFloat(dragX, 0f);
-        a.Duration = 320;
+        a.SetDuration(320);
         a.SetInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f));
         a.AddUpdateListener(new UpdateListener(va => { dragX = Anim.F(va); Invalidate(); }));
         settleAnim = a;

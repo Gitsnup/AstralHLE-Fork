@@ -22,7 +22,7 @@ public sealed class LockView : View
 
     private readonly float d;
     private readonly float sd;
-    private readonly Paint bg = new Paint(PaintFlags.FilterBitmapFlag);
+    private readonly Paint bg = new Paint(PaintFlags.FilterBitmap);
     private readonly Paint dim = new Paint();
     private readonly Paint datePaint = new Paint(PaintFlags.AntiAlias);
     private readonly Paint clockFill = new Paint(PaintFlags.AntiAlias);
@@ -46,16 +46,16 @@ public sealed class LockView : View
         datePaint.Color = Color.White;
         datePaint.TextAlign = Paint.Align.Center;
         datePaint.TextSize = 19 * sd;
-        datePaint.Typeface = Typeface.Create("sans-serif-medium", TypefaceStyle.Normal);
+        datePaint.SetTypeface(Typeface.Create("sans-serif-medium", TypefaceStyle.Normal));
         datePaint.SetShadowLayer(6 * d, 0f, 1 * d, Color.Argb(90, 0, 0, 0));
         clockFill.TextAlign = Paint.Align.Center;
         clockFill.TextSize = 128 * sd;
-        clockFill.Typeface = Typeface.Create("sans-serif-thin", TypefaceStyle.Normal);
+        clockFill.SetTypeface(Typeface.Create("sans-serif-thin", TypefaceStyle.Normal));
         clockFill.SetStyle(Paint.Style.FillAndStroke);
         clockFill.StrokeWidth = 2.5f * d;
         clockEdge.TextAlign = Paint.Align.Center;
         clockEdge.TextSize = 128 * sd;
-        clockEdge.Typeface = Typeface.Create("sans-serif-thin", TypefaceStyle.Normal);
+        clockEdge.SetTypeface(Typeface.Create("sans-serif-thin", TypefaceStyle.Normal));
         clockEdge.SetStyle(Paint.Style.Stroke);
         clockEdge.StrokeWidth = 1.4f * d;
         bar.Color = Color.White;
@@ -78,7 +78,7 @@ public sealed class LockView : View
     public void PlayIntro()
     {
         ValueAnimator a = ValueAnimator.OfFloat(0f, 1f);
-        a.Duration = 900;
+        a.SetDuration(900);
         a.SetInterpolator(new PathInterpolator(0.2f, 0f, 0f, 1f));
         a.AddUpdateListener(new UpdateListener(va => { intro = Anim.F(va); Invalidate(); }));
         a.Start();
@@ -113,11 +113,11 @@ public sealed class LockView : View
         // glass clock: translucent body with a lighter edge
         string text = Clock.TimeText(Context);
         float y = 235 * d + dy;
-        clockFill.Shader = new LinearGradient(0f, y - 110 * d, 0f, y,
-            Color.Argb((int)(120 * intro), 255, 255, 255), Color.Argb((int)(40 * intro), 255, 255, 255), Shader.TileMode.Clamp);
+        clockFill.SetShader(new LinearGradient(0f, y - 110 * d, 0f, y,
+            Color.Argb((int)(120 * intro), 255, 255, 255), Color.Argb((int)(40 * intro), 255, 255, 255), Shader.TileMode.Clamp));
         c.DrawText(text, w / 2, y, clockFill);
-        clockEdge.Shader = new LinearGradient(0f, y - 110 * d, 0f, y,
-            Color.Argb((int)(220 * intro), 255, 255, 255), Color.Argb((int)(90 * intro), 255, 255, 255), Shader.TileMode.Clamp);
+        clockEdge.SetShader(new LinearGradient(0f, y - 110 * d, 0f, y,
+            Color.Argb((int)(220 * intro), 255, 255, 255), Color.Argb((int)(90 * intro), 255, 255, 255), Shader.TileMode.Clamp));
         c.DrawText(text, w / 2, y, clockEdge);
         bar.Alpha = 215;
         c.DrawRoundRect(new RectF(w / 2 - 66 * d, h - 20 * d, w / 2 + 66 * d, h - 15 * d), 3 * d, 3 * d, bar);
@@ -163,7 +163,7 @@ public sealed class LockView : View
     private void SpringBack(float from)
     {
         ValueAnimator a = ValueAnimator.OfFloat(from, 0f);
-        a.Duration = (long)(260 + 320 * from);
+        a.SetDuration((long)(260 + 320 * from));
         a.SetInterpolator(new DecelerateInterpolator(1.8f));
         bool cancelled = false;
         a.AddUpdateListener(new UpdateListener(va =>

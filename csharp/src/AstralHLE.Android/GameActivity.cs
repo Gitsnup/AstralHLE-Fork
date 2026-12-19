@@ -15,7 +15,7 @@ using Android.Views;
 using Android.Views.Animations;
 using Android.Widget;
 using AudioEncoding = Android.Media.Encoding;
-using AudioState = Android.Media.State;
+using AudioState = Android.Media.AudioTrackState;
 using AudioStream = Android.Media.Stream;
 using AudioTrack = Android.Media.AudioTrack;
 using AudioTrackMode = Android.Media.AudioTrackMode;
@@ -98,7 +98,7 @@ public class GameActivity : Activity
         report.Text = name + "\n\nStarting the AstralHLE core...";
         reportPanel = new ScrollView(this);
         var rbg = new GradientDrawable();
-        rbg.SetColor(Color.Argb(150, 6, 8, 20)); rbg.CornerRadius = 16 * dens;
+        rbg.SetColor(Color.Argb(150, 6, 8, 20)); rbg.SetCornerRadius(16 * dens);
         reportPanel.Background = rbg;
         reportPanel.AddView(report);
         var rlp = new FrameLayout.LayoutParams((int)(340 * dens), (int)(230 * dens), GravityFlags.Start | GravityFlags.CenterVertical);
@@ -110,7 +110,7 @@ public class GameActivity : Activity
             fpsView = new TextView(this);
             fpsView.SetTextColor(Color.Rgb(124, 255, 124)); fpsView.TextSize = 13f; fpsView.Text = "FPS: --"; fpsView.Typeface = Typeface.Monospace;
             var fbg = new GradientDrawable();
-            fbg.SetColor(Color.Argb(150, 0, 0, 0)); fbg.CornerRadius = 8 * dens;
+            fbg.SetColor(Color.Argb(150, 0, 0, 0)); fbg.SetCornerRadius(8 * dens);
             fpsView.Background = fbg;
             fpsView.SetPadding((int)(10 * dens), (int)(5 * dens), (int)(10 * dens), (int)(5 * dens));
             GravityFlags g;
@@ -147,8 +147,8 @@ public class GameActivity : Activity
         SetContentView(stage);
         stage.Post(new ActionRunnable(() =>
         {
-            btn.X = Prefs.GetInt(this, "fbx1000", 940) / 1000f * (stage.Width - bs);
-            btn.Y = Prefs.GetInt(this, "fby1000", 400) / 1000f * (stage.Height - bs);
+            btn.SetX(Prefs.GetInt(this, "fbx1000", 940) / 1000f * (stage.Width - bs));
+            btn.SetY(Prefs.GetInt(this, "fby1000", 400) / 1000f * (stage.Height - bs));
         }));
         // open: the game fades and grows in
         stage.Alpha = 0f; stage.ScaleX = 0.92f; stage.ScaleY = 0.92f;
@@ -345,8 +345,8 @@ public class GameActivity : Activity
         var b = button;
         if (b == null) return;
         int w = Math.Max(1, stage.Width - b.Width); int h = Math.Max(1, stage.Height - b.Height);
-        Prefs.SetInt(this, "fbx1000", (int)(b.X / w * 1000));
-        Prefs.SetInt(this, "fby1000", (int)(b.Y / h * 1000));
+        Prefs.SetInt(this, "fbx1000", (int)(b.GetX() / w * 1000));
+        Prefs.SetInt(this, "fby1000", (int)(b.GetY() / h * 1000));
     }
 
     private void ToggleMenu() { if (menu != null) HideMenu(); else ShowMenu(); }
@@ -377,13 +377,13 @@ public class GameActivity : Activity
         var m = menu;
         if (m == null) return;
         float mw = 130 * dens; float gap = 10 * dens; float h = 44 * dens;
-        m.X = (b.X + b.Width / 2f > stage.Width / 2f) ? b.X - mw - gap : b.X + b.Width + gap;
-        m.Y = Clamp(b.Y + (b.Height - h) / 2f, 0f, Math.Max(0f, stage.Height - h));
+        m.SetX((b.GetX() + b.Width / 2f > stage.Width / 2f) ? b.GetX() - mw - gap : b.GetX() + b.Width + gap);
+        m.SetY(Clamp(b.GetY() + (b.Height - h) / 2f, 0f, Math.Max(0f, stage.Height - h)));
         var s = menuShot;
         if (s == null) return;
-        s.X = m.X;
-        float above = m.Y - h - gap;
-        s.Y = above >= 0f ? above : Math.Min(m.Y + h + gap, Math.Max(0f, stage.Height - h));
+        s.SetX(m.GetX());
+        float above = m.GetY() - h - gap;
+        s.SetY(above >= 0f ? above : Math.Min(m.GetY() + h + gap, Math.Max(0f, stage.Height - h)));
     }
 
     private static float Clamp(float v, float lo, float hi) => v < lo ? lo : (v > hi ? hi : v);
@@ -461,7 +461,7 @@ public class GameActivity : Activity
         }
     }
 
-    protected override void OnWindowFocusChanged(bool hasFocus)
+    public override void OnWindowFocusChanged(bool hasFocus)
     {
         base.OnWindowFocusChanged(hasFocus);
         if (hasFocus)

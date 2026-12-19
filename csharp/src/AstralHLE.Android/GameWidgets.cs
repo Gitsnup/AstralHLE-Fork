@@ -4,6 +4,7 @@ using System;
 using Android.Content;
 using Android.Graphics;
 using Android.Views;
+using Path = Android.Graphics.Path;
 
 namespace AstralHLE.Android;
 
@@ -60,7 +61,7 @@ public sealed class SplashView : View
     private readonly Bitmap iconBmp;
     private readonly Action onFrame;
     private readonly float d;
-    private readonly Paint p = new Paint(PaintFlags.AntiAlias | PaintFlags.FilterBitmapFlag);
+    private readonly Paint p = new Paint(PaintFlags.AntiAlias | PaintFlags.FilterBitmap);
     private readonly long start;
 
     public SplashView(Context ctx, Bitmap iconBmp, Action onFrame) : base(ctx)
@@ -75,9 +76,9 @@ public sealed class SplashView : View
     {
         float w = Width;
         float h = Height;
-        p.Shader = new LinearGradient(0f, 0f, 0f, h, Color.Rgb(16, 18, 36), Color.Rgb(6, 7, 16), Shader.TileMode.Clamp);
+        p.SetShader(new LinearGradient(0f, 0f, 0f, h, Color.Rgb(16, 18, 36), Color.Rgb(6, 7, 16), Shader.TileMode.Clamp));
         c.DrawRect(0f, 0f, w, h, p);
-        p.Shader = null;
+        p.SetShader(null);
         Bitmap s = splash;
         if (s != null)
         {
@@ -146,15 +147,15 @@ public sealed class FloatingButton : View
         switch (e.ActionMasked)
         {
             case MotionEventActions.Down:
-                downX = e.RawX; downY = e.RawY; startX = X; startY = Y; dragged = false;
+                downX = e.RawX; downY = e.RawY; startX = GetX(); startY = GetY(); dragged = false;
                 Animate().ScaleX(0.92f).ScaleY(0.92f).SetDuration(90).Start();
                 break;
             case MotionEventActions.Move:
                 if (!dragged && (Math.Abs(e.RawX - downX) > 8 * d || Math.Abs(e.RawY - downY) > 8 * d)) dragged = true;
                 if (dragged)
                 {
-                    X = Math.Clamp(startX + e.RawX - downX, 0f, (float)(parentView.Width - Width));
-                    Y = Math.Clamp(startY + e.RawY - downY, 0f, (float)(parentView.Height - Height));
+                    SetX(Math.Clamp(startX + e.RawX - downX, 0f, (float)(parentView.Width - Width)));
+                    SetY(Math.Clamp(startY + e.RawY - downY, 0f, (float)(parentView.Height - Height)));
                     onMoved?.Invoke();
                 }
                 break;
@@ -183,7 +184,7 @@ public sealed class GlassLabel : View
         p.Color = Color.White;
         p.TextAlign = Paint.Align.Center;
         p.TextSize = 15 * ctx.Resources.DisplayMetrics.ScaledDensity;
-        p.Typeface = Typeface.Create("sans-serif-medium", TypefaceStyle.Normal);
+        p.SetTypeface(Typeface.Create("sans-serif-medium", TypefaceStyle.Normal));
     }
 
     protected override void OnDraw(Canvas c)
@@ -205,7 +206,7 @@ public sealed class GameView : View
     private volatile Bitmap bmp = null;
     private int gw = 0;
     private int gh = 0;
-    private readonly Paint paint = new Paint(PaintFlags.FilterBitmapFlag);
+    private readonly Paint paint = new Paint(PaintFlags.FilterBitmap);
     private readonly RectF dst = new RectF();
     public Action<float, float> onDown = null;
     public Action<float, float> onMove = null;
@@ -274,12 +275,12 @@ public sealed class GameView : View
         if (gw <= 0 || gh <= 0) return true;
         RectF r = Fit();
         if (r.Width() <= 0f || r.Height() <= 0f) return true;
-        float x = (e.X - r.Left) / r.Width() * gw;
-        float y = (e.Y - r.Top) / r.Height() * gh;
+        float x = (e.GetX() - r.Left) / r.Width() * gw;
+        float y = (e.GetY() - r.Top) / r.Height() * gh;
         switch (e.ActionMasked)
         {
             case MotionEventActions.Down:
-                if (r.Contains(e.X, e.Y)) onDown?.Invoke(x, y);
+                if (r.Contains(e.GetX(), e.GetY())) onDown?.Invoke(x, y);
                 break;
             case MotionEventActions.Move:
                 onMove?.Invoke(x, y);

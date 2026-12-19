@@ -8,6 +8,8 @@ using Android.Content.Res;
 using Android.Graphics;
 using Android.Views;
 using Android.Widget;
+using Orientation = Android.Widget.Orientation;
+using Path = Android.Graphics.Path;
 
 namespace AstralHLE.Android;
 
@@ -57,7 +59,7 @@ public sealed class SettingsView : FrameLayout
     // ---------------------------------------------------------------- nested views
     private sealed class WallView : View
     {
-        private readonly Paint p = new Paint(PaintFlags.FilterBitmapFlag);
+        private readonly Paint p = new Paint(PaintFlags.FilterBitmap);
         private readonly Paint dim = new Paint();
         public WallView(Context ctx) : base(ctx)
         {
@@ -76,7 +78,7 @@ public sealed class SettingsView : FrameLayout
         protected override void OnDraw(Canvas c)
         {
             Paint p = new Paint();
-            p.Shader = new LinearGradient(0f, 0f, 0f, Height, Color.Argb(225, 4, 4, 14), Color.Argb(0, 4, 4, 14), Shader.TileMode.Clamp);
+            p.SetShader(new LinearGradient(0f, 0f, 0f, Height, Color.Argb(225, 4, 4, 14), Color.Argb(0, 4, 4, 14), Shader.TileMode.Clamp));
             c.DrawRect(0f, 0f, Width, Height, p);
         }
     }
@@ -176,7 +178,7 @@ public sealed class SettingsView : FrameLayout
         {
             if (e.ActionMasked == MotionEventActions.Up)
             {
-                int i = Math.Clamp((int)(e.X / (Width / (float)options.Count)), 0, options.Count - 1);
+                int i = Math.Clamp((int)(e.GetX() / (Width / (float)options.Count)), 0, options.Count - 1);
                 if (i != selected) { selected = i; Invalidate(); onSelect(i); }
                 PerformClick();
             }
@@ -277,7 +279,7 @@ public sealed class SettingsView : FrameLayout
     {
         LinearLayout row = new LinearLayout(Context);
         row.Orientation = Orientation.Horizontal;
-        row.Gravity = GravityFlags.CenterVertical;
+        row.SetGravity(GravityFlags.CenterVertical);
         row.SetPadding((int)(16 * d), (int)(13 * d), (int)(16 * d), (int)(13 * d));
         LinearLayout col = new LinearLayout(Context);
         col.Orientation = Orientation.Vertical;
@@ -304,7 +306,7 @@ public sealed class SettingsView : FrameLayout
     {
         Switch sw = new Switch(Context);
         sw.Checked = Prefs.GetBool(Context, key, def);
-        int[][] states = new int[][] { new int[] { Android.Resource.Attribute.StateChecked }, new int[0] };
+        int[][] states = new int[][] { new int[] { global::Android.Resource.Attribute.StateChecked }, new int[0] };
         sw.TrackTintList = new ColorStateList(states, new int[] { Color.Rgb(52, 199, 89), Color.Argb(90, 255, 255, 255) });
         sw.ThumbTintList = ColorStateList.ValueOf(Color.White);
         sw.CheckedChange += (s, e) =>
@@ -336,13 +338,13 @@ public sealed class SettingsView : FrameLayout
         TextView tv = new TextView(Context);
         tv.Text = value + "  \u25be";
         tv.TextSize = 15f;
-        tv.SetTextColor(accent);
+        tv.SetTextColor(new Color(accent));
         return BaseRow(title, null, tv, click);
     }
 
     private void Choose(string title, List<string> items, int selected, Action<int> onPick)
     {
-        AlertDialog.Builder builder = new AlertDialog.Builder(Context, Android.Resource.Style.ThemeMaterialDialogAlert);
+        AlertDialog.Builder builder = new AlertDialog.Builder(Context, global::Android.Resource.Style.ThemeMaterialDialogAlert);
         builder.SetTitle(title);
         builder.SetSingleChoiceItems(items.ToArray(), selected, new SingleChoiceListener(this, onPick));
         builder.SetNegativeButton("Cancel", (EventHandler<DialogClickEventArgs>)null);
@@ -387,7 +389,7 @@ public sealed class SettingsView : FrameLayout
         TextView dateValue = new TextView(c);
         dateValue.Text = Clock.FullText(c);
         dateValue.TextSize = 14f;
-        dateValue.SetTextColor(auto ? Color.Argb(110, 255, 255, 255) : accent);
+        dateValue.SetTextColor(new Color(auto ? Color.Argb(110, 255, 255, 255) : accent));
         Card(new List<View>
         {
             SwitchRow("Set automatically", "timeAuto", true, true),
@@ -424,7 +426,7 @@ public sealed class SettingsView : FrameLayout
         }
         Java.Util.Calendar cal = Java.Util.Calendar.Instance;
         cal.TimeInMillis = Clock.Now(c);
-        int theme = Android.Resource.Style.ThemeMaterialDialogAlert;
+        int theme = global::Android.Resource.Style.ThemeMaterialDialogAlert;
         DatePickerDialog dp = new DatePickerDialog(c, theme, new DateListener(this, c, theme, cal),
             cal.Get(Java.Util.CalendarField.Year), cal.Get(Java.Util.CalendarField.Month), cal.Get(Java.Util.CalendarField.DayOfMonth));
         dp.Show();

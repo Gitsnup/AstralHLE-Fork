@@ -44,7 +44,7 @@ public class LaunchOverlay : View
     public float e { get => e_; set { e_ = value; Invalidate(); } }
     private readonly float d;
     private readonly Paint p = new Paint(PaintFlags.AntiAlias);
-    private readonly Paint bp = new Paint(PaintFlags.AntiAlias | PaintFlags.FilterBitmapFlag);
+    private readonly Paint bp = new Paint(PaintFlags.AntiAlias | PaintFlags.FilterBitmap);
 
     public LaunchOverlay(Context ctx, RectF icon, Bitmap bmp) : base(ctx)
     {
@@ -96,7 +96,7 @@ public class MainActivity : Activity
         if (Build.VERSION.SdkInt >= (BuildVersionCodes)28)
         {
             var attrs = Window.Attributes;
-            attrs.LayoutInDisplayCutoutMode = WindowManagerLayoutParams.LayoutInDisplayCutoutModeShortEdges;
+            attrs.LayoutInDisplayCutoutMode = LayoutInDisplayCutoutMode.ShortEdges;
             Window.Attributes = attrs;
         }
         root = new FrameLayout(this); root.SetBackgroundColor(Color.Black); SetContentView(root);
@@ -142,7 +142,7 @@ public class MainActivity : Activity
         }
     }
 
-    protected override void OnWindowFocusChanged(bool hasFocus)
+    public override void OnWindowFocusChanged(bool hasFocus)
     {
         base.OnWindowFocusChanged(hasFocus);
         if (hasFocus) HideSystemUi();

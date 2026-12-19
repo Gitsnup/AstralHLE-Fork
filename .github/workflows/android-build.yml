@@ -8,24 +8,16 @@ on:
 
 jobs:
   build:
-    name: Build debug APK
+    name: Build APK (C#)
     runs-on: ubuntu-latest
     steps:
       - name: Check out repository
         uses: actions/checkout@v4
 
-      - name: Prepare app_old module (committed app_old/ preferred; app.zip fallback)
-        run: |
-          if [ -d app_old ]; then
-            echo "Using committed app_old/ sources (canonical; app.zip kept as historical snapshot)"
-          elif [ -f app.zip ]; then
-            unzip -q app.zip
-            mv app app_old
-            echo "Extracted app_old/ from app.zip"
-          else
-            echo "::error::No app_old/ directory and no app.zip found"
-            exit 1
-          fi
+      - name: Set up .NET SDK 8
+        uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '8.0.x'
 
       - name: Set up JDK 17
         uses: actions/setup-java@v4
@@ -33,10 +25,8 @@ jobs:
           distribution: temurin
           java-version: '17'
 
-      - name: Set up Gradle 8.7
-        uses: gradle/actions/setup-gradle@v4
-        with:
-          gradle-version: '8.7'
+      - name: Install the Android workload
+        run: dotnet workload install android
 
       - name: Prepare signing keystore
         env:
@@ -53,16 +43,27 @@ jobs:
           {
             echo "ASTRAL_KEYSTORE=$RUNNER_TEMP/astral.jks"
             echo "ASTRAL_KEY_ALIAS=$KEY_ALIAS"
-            echo "ASTRAL_KEYSTORE_PASSWORD=$KEYSTORE_PASSWORD"
-            echo "ASTRAL_KEY_PASSWORD=$KEY_PASSWORD"
+            echo "AndroidSigningKeyPass=$KEY_PASSWORD"
+            echo "AndroidSigningStorePass=$KEYSTORE_PASSWORD"
           } >> "$GITHUB_ENV"
 
-      - name: Build debug APK
-        run: gradle :app_old:assembleDebug --stacktrace
+      - name: Build APK from the C# project
+        run: |
+          SIGN_ARGS=()
+          if [ -n "$ASTRAL_KEYSTORE" ] && [ -f "$ASTRAL_KEYSTORE" ]; then
+            SIGN_ARGS=(
+              -p:AndroidKeyStore=true
+              "-p:AndroidSigningKeyStore=$ASTRAL_KEYSTORE"
+              "-p:AndroidSigningKeyAlias=$ASTRAL_KEY_ALIAS"
+            )
+          fi
+          dotnet publish csharp/src/AstralHLE.Android/AstralHLE.Android.csproj \
+            -c Release -f net8.0-android -p:AndroidPackageFormat=apk \
+            -o apk-out "${SIGN_ARGS[@]}"
 
       - name: Upload APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: AstralHLE-debug-APK
-          path: app_old/build/outputs/apk/debug/*.apk
+          name: AstralHLE-APK
+          path: apk-out/*-Signed.apk
           if-no-files-found: error
