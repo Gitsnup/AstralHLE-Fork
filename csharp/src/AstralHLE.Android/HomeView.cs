@@ -291,7 +291,8 @@ public sealed class HomeView : View
 
     private void Gradient(RectF r, int c0, int c1)
     {
-        art.SetShader(new LinearGradient(0f, r.Top, 0f, r.Bottom, c0, c1, Shader.TileMode.Clamp));
+        // Pass Color, not int: int args bind to the API 29+ (long,long) ColorLong overload.
+        art.SetShader(new LinearGradient(0f, r.Top, 0f, r.Bottom, new Color(c0), new Color(c1), Shader.TileMode.Clamp));
         art.SetStyle(Paint.Style.Fill);
     }
 
